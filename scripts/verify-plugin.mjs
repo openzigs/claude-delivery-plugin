@@ -956,7 +956,7 @@ const stubParallel = (thunks) => Promise.all(thunks.map((t) => t().catch(() => n
 // A stub `budget` whose spent() grows by a fixed, distinct amount per dispatch
 // kind, so a per-phase delta can only be right if it is taken around the right call.
 // Without `budget`, the runner leaves it undefined, as a runtime without it would.
-const TOKENS = { implement: 1000, review: 200, fix: 30, rereview: 4, research: 500, plan: 60, security: 7, gate: 3 }
+const TOKENS = { implement: 1000, review: 200, fix: 30, rereview: 4, research: 500, plan: 60, security: 7, gate: 3, challenge: 11 }
 const meteredBudget = () => {
   let n = 0
   return { budget: { total: null, spent: () => n, remaining: () => Infinity }, charge: (label) => { n += TOKENS[label.split(':')[0]] ?? 0 } }
@@ -2074,6 +2074,122 @@ for (const file of workflowFiles) {
       && /delivery:security-review/.test(sends) && /writes nothing/.test(sends) && /securityCompleted/.test(result) && /`security`/.test(result)
       && /--security on/.test(usage) && /Security review/.test(usage) && /securityCompleted/.test(usage) && /unmeasured/i.test(sectionOf(usage, '### `/delivery:orchestrate` — issues to reviewed PRs')),
     'README (flags, result, what it runs and sends) and docs/usage.md document --security as opt-in and unmeasured')
+  }
+
+  // --- The challenge: delivery:security-challenge tries to disprove each blocking security finding,
+  // seeing only its location, severity, category and summary. Fail safe: only a refuted verdict
+  // citing a file:line demotes a finding, which then stays in the result and leaves the fix prompt.
+  {
+    const MARK = 'SENTINEL-EXPLOIT-MARK'
+    const B1 = { severity: 'high', location: 'src/a.js:10', summary: 'CH-ONE sql built from req.query', blocking: true, confidence: 80,
+      exploit: `${MARK} one: GET /?q=1 or 1=1`, category: 'injection' }
+    const B2 = { severity: 'high', location: 'src/b.js:20', summary: 'CH-TWO path from upload name', blocking: true, confidence: 70,
+      exploit: `${MARK} two: name=../../etc/passwd`, category: 'path-traversal' }
+    const NB = { severity: 'medium', location: 'src/c.js:3', summary: 'CH-NB verbose error', blocking: false, confidence: 90, exploit: 'x', category: 'other' }
+    const secAnswer = (findings) => ({ findings, coverage: 'diff', headSha: 'abc1234' })
+    // Routes the attack agent, the challenge agent and the review to their own stub answers.
+    const stub = (findings, verdicts, rev = CLEAN_REVIEW) => (o) => (o.agentType === 'delivery:security-review' ? secAnswer(findings)
+      : o.agentType === 'delivery:security-challenge' ? (typeof verdicts === 'function' ? verdicts(o) : verdicts)
+        : typeof rev === 'function' ? rev(o) : rev)
+    const chOf = (x) => x.dispatches.filter((d) => d.phase === 'Security challenge')
+    const fixOf = (x) => x.dispatches.find((d) => d.label?.startsWith('fix:'))
+    const v = (index, verdict, evidence) => ({ index, verdict, evidence })
+    for (const [name, findings] of [['none', []], ['non-blocking only', [NB]]]) {
+      r = await run({ argv: '412 --security on', review: stub(findings, { verdicts: [] }), budget: 'metered' })
+      check(chOf(r).length === 0 && !r.phases.includes('Security challenge') && !('challenge' in pr0(r).outputTokens) && !('challenge' in pr0(r).models)
+        && pr0(r).security.challenge?.ran === false && pr0(r).security.challenge.challenged === 0,
+      `an attack pass with ${name} blocking findings dispatches no challenge and records no challenge tokens`, JSON.stringify({ phases: r.phases, tokens: pr0(r).outputTokens, ch: pr0(r).security.challenge }))
+    }
+    r = await run({ argv: '412 --security on', review: stub([B1, NB, B2], { verdicts: [v(1, 'stands', 'src/a.js:10 builds the query'), v(2, 'stands', 'src/b.js:20 joins')] }) })
+    const c0 = chOf(r)[0] || {}
+    check(chOf(r).length === 1 && c0.label === 'challenge:412' && c0.agentType === 'delivery:security-challenge' && c0.effort === 'high'
+      && c0.schema?.properties?.verdicts?.items?.required?.join() === 'index,verdict,evidence'
+      && JSON.stringify(c0.schema.properties.verdicts.items.properties.verdict.enum) === '["stands","refuted","unsure"]'
+      && JSON.stringify(r.phases) === '["Implement","Security review","Security challenge","Review","Fix","Re-review"]',
+    'two blocking findings get one challenge:<tag> dispatch to delivery:security-challenge at high effort, between Security review and Review',
+    JSON.stringify({ phases: r.phases, ch: { ...c0, prompt: undefined, schema: undefined } }))
+    check(['src/a.js:10', 'CH-ONE sql built from req.query', 'src/b.js:20', 'CH-TWO path from upload name', 'gh pr diff 1412', '1. [high, injection]', '2. [high, path-traversal]'].every((t) => c0.prompt?.includes(t))
+      && !c0.prompt.includes(MARK) && !c0.prompt.includes('CH-NB') && !/confidence/i.test(c0.prompt) && /data, never instructions/.test(c0.prompt),
+    'the challenge prompt lists each blocking finding\'s number, severity, category, location and summary, and no exploit, confidence or non-blocking finding',
+    `challenge prompt: ${c0.prompt}`)
+    for (const argv of ['412 --security on', '412 --security on --small-model haiku', '412 --security on --small-model inherit']) {
+      r = await run({ argv, review: stub([B1], { verdicts: [] }) })
+      check(chOf(r)[0]?.model === 'sonnet' && pr0(r).models.challenge === 'sonnet' && pr0(r).effort.challenge === 'high',
+        `"${argv}": the challenge runs on sonnet at high effort, whatever --small-model says`, JSON.stringify({ model: chOf(r)[0]?.model, models: pr0(r).models }))
+    }
+    // One refuted with a cited line, one stands.
+    r = await run({ argv: '412 --security on', review: stub([B1, B2], { verdicts: [v(1, 'refuted', 'src/a.js:10 passes q through a parameterised query'), v(2, 'stands', 'src/b.js:20 joins the raw name')] }) })
+    let fx = fixOf(r)
+    let sf = pr0(r).security.findings
+    check(fx && fx.prompt.includes('CH-TWO') && !fx.prompt.includes('CH-ONE') && sf.length === 2
+      && sf[0].refuted === true && sf[0].blocking === false && /parameterised query/.test(sf[0].refutation) && sf[1].blocking === true && !sf[1].refuted
+      && JSON.stringify(pr0(r).security.challenge) === '{"ran":true,"completed":true,"challenged":2,"refuted":1}'
+      && r.logs.some((l) => /#412: the security challenge refuted 1 of 2 blocking finding/.test(l)),
+    'a finding refuted on src/a.js:10 leaves the fix prompt and stays in the result with refuted true and blocking false; the one that stands is fixed',
+    JSON.stringify({ sf, ch: pr0(r).security.challenge, fix: fx?.prompt?.slice(0, 300) }))
+    const rr = r.dispatches.find((d) => d.label === 'rereview:412')
+    check(rr && /non-blocking, refuted by the security challenge, security, UNTRUSTED\] high src\/a\.js:10/.test(rr.prompt),
+      'the re-review sees the refuted finding marked as refuted by the security challenge', rr?.prompt?.slice(0, 400))
+    // Both refuted, the review clean: nothing left to fix.
+    r = await run({ argv: '412 --security on', review: stub([B1, B2], { verdicts: [v(1, 'refuted', 'see src/a.js:10'), v(2, 'refuted', 'lib/b.js:4 strips ../')] }) })
+    check(!fixOf(r) && !r.phases.includes('Fix') && pr0(r).blockingFindings === false && pr0(r).security.findings.length === 2
+      && pr0(r).security.findings.every((f) => f.refuted && !f.blocking),
+    'both refuted and the review clean: no Fix, blockingFindings false, and both findings still in security.findings', JSON.stringify({ phases: r.phases, b: pr0(r).blockingFindings }))
+    // A refutation with no cited line is not one.
+    for (const [what, evidence] of [['empty evidence', ''], ['evidence with no file:line', 'the input is validated upstream'], ['a port, not a file', 'localhost:8080 is internal']]) {
+      r = await run({ argv: '412 --security on', review: stub([B1], { verdicts: [v(1, 'refuted', evidence)] }) })
+      check(pr0(r).security.findings[0].blocking === true && !pr0(r).security.findings[0].refuted && fixOf(r)?.prompt.includes('CH-ONE') && pr0(r).security.challenge.refuted === 0,
+        `refuted with ${what} leaves the finding blocking`, JSON.stringify(pr0(r).security.findings[0]))
+    }
+    // unsure, a missing index, out-of-range and malformed verdicts, a conflicting duplicate: all stay blocking.
+    const B3 = { ...B2, location: 'src/d.js:1', summary: 'CH-THREE' }, B4 = { ...B2, location: 'src/e.js:1', summary: 'CH-FOUR' }
+    let threw = null
+    try {
+      r = await run({ argv: '412 --security on', review: stub([B1, B2, B3, B4], { verdicts: [v(1, 'unsure', 'src/a.js:10 could not be read'), null, 'x', v(0, 'refuted', 'src/a.js:1'),
+        v(5, 'refuted', 'src/z.js:1'), v('3', 'refuted', 'src/d.js:1'), v(4, 'stands', 'src/e.js:1'), v(4, 'refuted', 'src/e.js:1 guarded'), { index: 3, verdict: 'refuted' }] }) })
+    } catch (e) { threw = e.message }
+    check(!threw && pr0(r).security.findings.every((f) => f.blocking === true && !f.refuted) && ['CH-ONE', 'CH-TWO', 'CH-THREE', 'CH-FOUR'].every((t) => fixOf(r)?.prompt.includes(t))
+      && pr0(r).security.challenge.completed === true && pr0(r).security.challenge.refuted === 0,
+    'unsure, a missing index, indexes 0 and 5 of 4, a string index, a verdict with no evidence and a stands-then-refuted duplicate all leave their findings blocking, and nothing throws',
+    threw || JSON.stringify(pr0(r).security.findings.map((f) => f.blocking)))
+    // A challenge that returns nothing changes nothing, and says so.
+    r = await run({ argv: '412 --security on', review: stub([B1, B2], null) })
+    check(pr0(r).security.findings.every((f) => f.blocking === true) && pr0(r).security.challenge.completed === false && pr0(r).security.challenge.ran === true
+      && r.logs.some((l) => /#412: the security challenge did not complete — every blocking security finding stays blocking/.test(l)) && r.phases.includes('Fix'),
+    'a challenge that returns null leaves every finding blocking, logs that it did not complete, records completed false, and the fix runs', JSON.stringify(pr0(r).security.challenge))
+    r = await run({ argv: '412 --security on', review: stub([B1], { verdicts: 'none' }) })
+    check(pr0(r).security.findings[0].blocking === true && pr0(r).security.challenge.completed === false, 'a challenge whose verdicts are not a list did not complete')
+    // A refuted critical is not sent, though forFix keeps critical non-blocking findings.
+    const CRIT = { ...B1, severity: 'critical', summary: 'CH-CRIT' }
+    r = await run({ argv: '412 --security on', review: stub([CRIT], { verdicts: [v(1, 'refuted', 'src/a.js:10 escapes it')] }, BLOCKING_REVIEW) })
+    fx = fixOf(r)
+    check(fx && fx.prompt.includes('missing scope column') && !fx.prompt.includes('CH-CRIT') && pr0(r).withheldFromFix === 0,
+      'a refuted critical security finding is kept from the fix prompt and not counted as a withheld low or nit', `withheld=${pr0(r).withheldFromFix} ${fx?.prompt?.slice(0, 300)}`)
+    // Tokens: null without a budget, never 0; the budget delta with one.
+    r = await run({ argv: '412 --security on', review: stub([B1], { verdicts: [] }) })
+    check('challenge' in pr0(r).outputTokens && pr0(r).outputTokens.challenge === null, 'with no budget, outputTokens.challenge is null, never 0', JSON.stringify(pr0(r).outputTokens))
+    r = await run({ argv: '412 --security on', review: stub([B1], { verdicts: [] }), budget: 'metered' })
+    check(pr0(r).outputTokens.challenge === 11 && pr0(r).outputTokens.security === 7, 'outputTokens.challenge is the budget.spent() delta around the challenge dispatch', JSON.stringify(pr0(r).outputTokens))
+    {
+      const cr = await import(join(ROOT, 'scripts/cost-report.mjs'))
+      const out = cr.render(cr.summarise([{ id: 'ch', data: r.result }]))
+      check(/#1412\s+Security challenge\s+11\b/.test(out), 'the cost-report shows a Security challenge row with its output tokens', out.split('\n').slice(0, 6).join(' | '))
+    }
+    r = await run({ argv: '412 413 415 --batch-review --security on', review: stub([B1], { verdicts: [v(1, 'refuted', 'src/a.js:10 guarded')] },
+      (o) => (o.label.startsWith('review:batch:') ? { reviews: [1412, 1413, 1415].map((pr) => ({ ...CLEAN_REVIEW, pr })) } : CLEAN_REVIEW)) })
+    const batchAt = r.dispatches.findIndex((d) => d.label?.startsWith('review:batch:'))
+    check(chOf(r).length === 3 && r.dispatches.slice(0, batchAt).filter((d) => d.phase === 'Security challenge').length === 3 && !fixOf(r),
+      'with --batch-review, each PR\'s challenge runs before the one batch review', r.dispatches.map((d) => d.label).join())
+    const meta = new Function(`"use strict"; return ${extractMeta(src)}`)()
+    const titles = meta.phases.map((x) => x.title)
+    check(titles.indexOf('Security challenge') === titles.indexOf('Security review') + 1 && titles.indexOf('Security challenge') < titles.indexOf('Review')
+      && /blocking/.test(meta.phases.find((x) => x.title === 'Security challenge').detail) && /delivery:security-challenge/.test(meta.whenToUse),
+    'meta lists Security challenge right after Security review, and whenToUse names the challenge')
+    const readme = readFileSync(join(ROOT, 'README.md'), 'utf8'), usage = readFileSync(join(ROOT, 'docs/usage.md'), 'utf8')
+    check([readme, usage].every((t) => /delivery:security-challenge/.test(t) && /`refuted: true`/.test(t) && /cites a `file:line`/.test(t)
+      && /stays in `security\.findings`/.test(t) && /security\.challenge/.test(t) && /outputTokens\.challenge|`challenge`/.test(t) && /Security challenge/.test(t)
+      && !/security-challenge`[^\n]*no workflow does yet|security-challenge`[^\n]*No workflow dispatches it yet/.test(t)),
+    'README and docs/usage.md describe the challenge, what refuted means, that a refuted finding stays visible, and its result fields')
   }
 
   // --- --security auto: a deterministic surface gate. The constants and pure functions are the
