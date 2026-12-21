@@ -718,6 +718,17 @@ checkSkill(/Nothing is written to `CLAUDE\.md`, `AGENTS\.md` or `\.claude\/deliv
   checkSkill(/WARN.*over the 40\.0 KB budget/.test(text({ ...base, claudeMd: 90000 })) && /WARN.*No CLAUDE\.md or AGENTS\.md/.test(text({ ...base, claudeMd: null }))
     && /OK.*AGENTS\.md is/.test(text({ ...base, claudeMd: null, agentsMd: 3000 })),
     'doctor: warns on an instruction file over budget and on none at all, and accepts AGENTS.md')
+  {
+    const tmp = mkdtempSync(join(tmpdir(), 'doctor-claude-'))
+    mkdirSync(join(tmp, '.claude'))
+    writeFileSync(join(tmp, '.claude/CLAUDE.md'), 'x'.repeat(2048))
+    const nested = dr.gather(tmp, { gh: false })
+    writeFileSync(join(tmp, 'CLAUDE.md'), 'x'.repeat(1024))
+    const root = dr.gather(tmp, { gh: false })
+    rmSync(tmp, { recursive: true, force: true })
+    checkSkill(nested.claudeMd === 2048 && /OK {4}\.claude\/CLAUDE\.md is 2\.0 KB/.test(dr.render(dr.assess(nested))) && root.claudeMd === 1024 && root.claudeMdAt === 'CLAUDE.md',
+      'doctor: accepts .claude/CLAUDE.md, the other place Claude Code loads it from, and prefers the root file when both exist')
+  }
   checkSkill(/WARN.*overrides plugin agent\(s\) code-review\.md/.test(text({ ...base, shadowedAgents: ['code-review.md'] }))
     && /WARN.*No \.github\/workflows/.test(text({ ...base, workflows: 0, prWorkflows: 0 })) && /WARN.*none triggered by pull_request/.test(text({ ...base, prWorkflows: 0 })),
     'doctor: warns on a shadowed plugin agent, on no CI, and on CI that does not run on pull requests')
@@ -728,6 +739,22 @@ checkSkill(/Nothing is written to `CLAUDE\.md`, `AGENTS\.md` or `\.claude\/deliv
     && /INFO.*No open issues/.test(text({ ...base, openIssues: 0, withPoints: 0 })) && /INFO.*GitHub checks skipped/.test(text({ ...base, gh: null, ciSeconds: null, openIssues: null }))
     && /WARN.*`gh` cannot read/.test(text({ ...base, gh: false, ciSeconds: null, openIssues: null })),
     'doctor: warns when under 70% of open issues carry story points, and says when GitHub was skipped or unreadable')
+  checkSkill(/OK.*4 permission allow rule\(s\)/.test(text({ ...base, allowRules: 4 })) && /INFO.*No permission allow rules/.test(text({ ...base, allowRules: null }))
+    && /INFO.*No permission allow rules/.test(text({ ...base, allowRules: 0 })) && !/WARN/.test(text({ ...base, allowRules: null })),
+    'doctor: reports project permission allow rules, and their absence as INFO only (user settings may hold them)')
+  {
+    const tmp = mkdtempSync(join(tmpdir(), 'doctor-allow-'))
+    mkdirSync(join(tmp, '.claude'))
+    writeFileSync(join(tmp, '.claude/settings.json'), JSON.stringify({ permissions: { allow: ['Bash(git status)', 'Bash(gh pr view:*)'] } }))
+    writeFileSync(join(tmp, '.claude/settings.local.json'), JSON.stringify({ permissions: { allow: ['Bash(node scripts/x.mjs)'] } }))
+    const both = dr.gather(tmp, { gh: false }).allowRules
+    writeFileSync(join(tmp, '.claude/settings.local.json'), 'not json')
+    const bad = dr.gather(tmp, { gh: false }).allowRules
+    const none = dr.gather(join(tmp, '.claude'), { gh: false }).allowRules
+    rmSync(tmp, { recursive: true, force: true })
+    checkSkill(both === 3 && bad === 2 && none === null,
+      `doctor: counts allow rules across settings.json and settings.local.json, skips an unreadable file, and finds none where there are none (${both}, ${bad}, ${none})`)
+  }
   checkSkill(dr.STORY_POINTS.test('**Story Points**: 3') && dr.STORY_POINTS.test('Story Points: 5') && !dr.STORY_POINTS.test('Story Points: TBD') && !dr.STORY_POINTS.test('points: 3'),
     'doctor: a Story Points line is the label and an integer, bold or plain')
   const calls = []

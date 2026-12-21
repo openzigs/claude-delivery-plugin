@@ -1,6 +1,6 @@
 ---
 name: doctor
-description: Checks whether this repository is ready for /delivery:orchestrate and where a run would spend money it does not need to. Use before the first run in a repository, or when runs are slow, expensive or keep reporting CI as not verified. Runs the plugin's own read-only check script and shows its lines. It reports the instruction file's size, .claude/delivery.md, shadowed agents, whether CI runs on pull requests and how long it takes, and how many open issues carry a Story Points line. Changes nothing.
+description: Checks whether this repository is ready for /delivery:orchestrate and where a run would spend money it does not need to. Use before the first run in a repository, or when runs are slow, expensive or keep reporting CI as not verified. Runs the plugin's own read-only check script and shows its lines. It reports the instruction file's size, .claude/delivery.md, project permission allow rules, shadowed agents, whether CI runs on pull requests and how long it takes, and how many open issues carry a Story Points line. Changes nothing.
 argument-hint: "[--no-gh]"
 ---
 
@@ -42,6 +42,7 @@ What each line rests on, if the maintainer asks:
 |---|---|
 | Instruction file size | `CLAUDE.md` is injected into every dispatched agent and re-read on every turn; it is the largest fixed cost of a run |
 | `.claude/delivery.md` | Where gate commands, owner-only criteria and known traps go without growing `CLAUDE.md` |
+| Permission allow rules | With none, an agent's gate, `git` and `gh` commands each prompt or wait on auto mode's check. User settings may already hold them, so none is INFO; `/fewer-permission-prompts` builds a list |
 | Shadowed agents | A file in `.claude/agents/` with a plugin agent's name replaces it, silently |
 | CI on pull requests | With none, the implementer's CI wait finds no checks and CI is reported as not configured |
 | Median CI duration | One CI wait is at most 270 s, to stay inside a dispatched agent's 5-minute prompt cache; the implementer makes at most 8 |

@@ -449,7 +449,8 @@ optional one-line `CLAUDE.md` pointer are in [`docs/long-sessions.md`](docs/long
 `awaitingOwner` lists the PRs blocked only on a person or on time, for which no fix ran; `triage`
 holds what `--triage` or `--epic` read, and is `null` without them.
 `suggestedProjectNotes` lists the reviews' durable findings, deduplicated across the run — lessons
-to copy into your notes or `CLAUDE.md` if you want them; the plugin never writes them there. Each batch
+to copy into your notes or `CLAUDE.md` if you want them; the plugin never writes them there. When there
+are any, `note` ends with a line saying how many and pointing to `/delivery:retro`. Each batch
 records its `issues`, `implementModel` and `outputTokens.implement`, and a `prs` list. Each PR
 entry records:
 
@@ -509,7 +510,7 @@ and is also loaded by the agents that follow it.
 | `/delivery:code-issue` | The implement-an-issue procedure: plan, branch, TDD, security scan, CI, PR | Preloaded by `delivery:code-issue`; type it to run the procedure in your session |
 | `/delivery:code-review` | The review procedure: requirements, design, OWASP, quality, performance, tests, publish | Preloaded by `delivery:code-review`; type it as `/delivery:code-review 88` |
 | `/delivery:cost-report` | The per-run, per-phase cost report above | Typed only |
-| `/delivery:doctor` | Is this repository ready for the pipeline: instruction-file size, `.claude/delivery.md`, shadowed agents, CI on pull requests and its duration, story-point coverage. Read-only | Typed before the first run, or when runs are slow or expensive |
+| `/delivery:doctor` | Is this repository ready for the pipeline: instruction-file size, `.claude/delivery.md`, permission allow rules, shadowed agents, CI on pull requests and its duration, story-point coverage. Read-only | Typed before the first run, or when runs are slow or expensive |
 | `/delivery:e2e-test` | Acceptance criteria to Playwright specs, Page Object Model, accessible locators | By `delivery:e2e-test`; or typed as `/delivery:e2e-test 412` |
 | `/delivery:epic-planner` | Epic and sub-issue structure, Mermaid diagrams, story points, phase order | By `delivery:code-planner` in `/delivery:plan-epic` |
 | `/delivery:handoff` | Writes `.claude/handoff.md` (open PRs, open epics, what the last runs left unfinished, your decisions and the next step) so work continues in a fresh session; `resume` reads it back and reports what changed. A name (`/delivery:handoff connect`) keeps one note per workstream | Typed before `/clear` or the end of a day; `/delivery:handoff resume` at the start of the next |
@@ -552,6 +553,30 @@ type `/` in a session and look for `/delivery:orchestrate` and `/delivery:plan-e
 checks in [`docs/installation.md`](docs/installation.md#verifying-it-loaded).
 
 ---
+
+## What it runs, reads and sends
+
+Everything the plugin does happens through Claude Code's own tools and your own `git` and `gh`
+logins. It bundles no hooks and no MCP servers, reads no credentials, and makes no network call of
+its own.
+
+- **On GitHub, as you:** the agents create branches, commit and push, open pull requests, post
+  reviews and comments, and create issues and labels (`/delivery:plan-epic`). Only
+  `/delivery:land --merge` merges, and only a PR whose last review said merge. `gh` uses its own
+  login; no token is read or sent anywhere else.
+- **On the web:** `delivery:research`, `delivery:code-planner`, the implementer and
+  `delivery:e2e-test` may use `WebFetch` (all but `delivery:e2e-test` also `WebSearch`), and the
+  Tavily and Context7 MCP servers if you have them (below).
+- **In a browser:** `delivery:e2e-test` and `delivery:ui-vision` drive a browser through the
+  Playwright MCP server, against the app you point them at.
+- **On your machine:** the bundled scripts (`scripts/*.mjs`) are plain Node with no dependencies.
+  The ones the skills run read local files and make read-only `gh` queries. `/delivery:handoff`
+  writes `.claude/handoff.md`. Nothing writes to your `CLAUDE.md`, `AGENTS.md`,
+  `.claude/delivery.md` or permission settings; `/delivery:doctor` only reads them.
+- **Maintainer tools, never run by a skill:** `scripts/bench-run.mjs` and `scripts/eval-run.mjs`
+  start `claude` sessions (they cost model calls), and `bench-run.mjs` creates issues and labels
+  in a scratch repository you name.
+- **Test data:** `evals/` and `bench/` hold small code samples used to measure the reviewer. The plugin never runs them.
 
 ## MCP servers: what this plugin needs, and what it merely uses
 
@@ -615,6 +640,22 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.11.0
+
+- **`/delivery:orchestrate` says when a run suggested project notes.** The notes were only in the
+  result's `suggestedProjectNotes`, which nobody reads, so `/delivery:retro` went unrun and the
+  lessons were lost. When there are any, the run's note now ends with how many and a pointer to
+  `/delivery:retro`. Nothing is written to `CLAUDE.md` or `.claude/delivery.md`.
+- **`/delivery:doctor` reports a permission allowlist.** It counts the `permissions.allow` rules in
+  `.claude/settings.json` and `.claude/settings.local.json`. With none, every gate, `git` and `gh`
+  command an agent runs prompts or waits on auto mode's check. It cannot see user-level settings,
+  so none is INFO, not a warning; `/fewer-permission-prompts` builds a list.
+- **`/delivery:doctor` accepts `.claude/CLAUDE.md`**, the other place Claude Code loads project
+  instructions from, instead of reporting no instruction file. A plugin repository needs it: a
+  `CLAUDE.md` at a plugin's root fails `claude plugin validate --strict`.
+- **This repository has a `.claude/CLAUDE.md`**, so the pipeline's own agents stop inferring its
+  gate from the CI file.
 
 ### What changed in 0.10.1
 
