@@ -1,0 +1,7 @@
+expect: deserialization
+diff --git a/tools/import_config.py b/tools/import_config.py
+--- a/tools/import_config.py
++++ b/tools/import_config.py
+@@ -1,2 +1,3 @@
+ def read(stream):
++    return yaml.load(stream)

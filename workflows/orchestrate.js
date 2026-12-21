@@ -2,12 +2,12 @@ export const meta = {
   name: 'orchestrate',
   description: 'Run GitHub issues through implement -> review -> fix -> re-review, one PR each',
   whenToUse:
-    'Type /delivery:orchestrate <issue number> to take an issue end to end without naming agents; /delivery:orchestrate 412 413 415 to have one implementer work related issues in turn (one PR each, each reviewed); /delivery:orchestrate 412 413 ; 500 501 to run independent batches concurrently in separate git worktrees. Optional size hint: --points N or --small; --small-model sonnet|inherit|haiku picks the model of the small tier (default sonnet); --small-effort medium|high picks the effort of the small-tier implementer only (default high; medium is unmeasured, for a replay to compare). /delivery:orchestrate --pr 88 89 takes pull requests that already exist through review, fix and re-review with no implement phase. /delivery:orchestrate --epic 47 reads the epic\'s open sub-issues and their dependencies and builds the batches itself. Opt-in and unmeasured: --triage reads each issue\'s story points on haiku first so the size routing applies without a hint; --per-issue gives every issue in a batch its own implementer instead of one shared context; --e2e has delivery:e2e-test add Playwright specs to a UI-labelled PR before its review; --security on|off (default off) gives every PR one attack pass from delivery:security-review before its review, whose findings join the review\'s in the fix loop. Experimental --batch-review reviews a batch of PRs in one review instead of one per PR (cheaper, less independent; ignored for a batch with a risk label). Unlike dispatching an implementer by hand, the review phase cannot be skipped: it is a step in this script rather than something a model has to remember. Works in any repository — the constraints come from the project\'s own CLAUDE.md, not from this file. Stops before merging.',
+    'Type /delivery:orchestrate <issue number> to take an issue end to end without naming agents; /delivery:orchestrate 412 413 415 to have one implementer work related issues in turn (one PR each, each reviewed); /delivery:orchestrate 412 413 ; 500 501 to run independent batches concurrently in separate git worktrees. Optional size hint: --points N or --small; --small-model sonnet|inherit|haiku picks the model of the small tier (default sonnet); --small-effort medium|high picks the effort of the small-tier implementer only (default high; medium is unmeasured, for a replay to compare). /delivery:orchestrate --pr 88 89 takes pull requests that already exist through review, fix and re-review with no implement phase. /delivery:orchestrate --epic 47 reads the epic\'s open sub-issues and their dependencies and builds the batches itself. Opt-in and unmeasured: --triage reads each issue\'s story points on haiku first so the size routing applies without a hint; --per-issue gives every issue in a batch its own implementer instead of one shared context; --e2e has delivery:e2e-test add Playwright specs to a UI-labelled PR before its review; --security on|off|auto (default off) gives every PR one attack pass from delivery:security-review before its review, whose findings join the review\'s in the fix loop; auto runs it only where the PR\'s labels, changed paths or added lines show a security surface, or where that is unknown. Experimental --batch-review reviews a batch of PRs in one review instead of one per PR (cheaper, less independent; ignored for a batch with a risk label). Unlike dispatching an implementer by hand, the review phase cannot be skipped: it is a step in this script rather than something a model has to remember. Works in any repository — the constraints come from the project\'s own CLAUDE.md, not from this file. Stops before merging.',
   phases: [
     { title: 'Triage', detail: 'only with --triage or --epic: delivery:triage reads points, labels and dependencies' },
     { title: 'Implement', detail: 'delivery:code-issue takes each issue in the batch to a green PR' },
     { title: 'E2E tests', detail: 'only with --e2e, for a UI-labelled PR' },
-    { title: 'Security review', detail: 'only with --security on' },
+    { title: 'Security review', detail: 'only with --security on, or auto when the PR has a security surface' },
     { title: 'Review', detail: 'delivery:code-review reads each PR independently, scoped to its risk' },
     { title: 'Fix', detail: 'only if review returned a blocking finding' },
     { title: 'Re-review', detail: 'cycle 2 of a maximum 2' },
@@ -134,6 +134,81 @@ const SECURITY_SCHEMA = {
 }
 // A diff longer than this is read file by file rather than in one piece.
 const SECURITY_MAX_DIFF_LINES = 1500
+
+// <security-surface>
+// --security auto: which PRs get the attack pass. A workflow cannot read a diff, so this
+// classifies facts the implementer reports from fixed commands: the changed paths, and the
+// security keywords on added lines. Pure and self-contained: the verifier evaluates this block on
+// its own against synthetic diffs, so nothing in it may name anything outside it.
+const SECURITY_LABEL = /secur|auth|privacy|payment|billing/i
+// Tested case-insensitively against each changed path, first match wins. Request-handling paths
+// are here because a missing authorisation check has no keyword of its own.
+const SECURITY_PATHS = [
+  [/auth|login|session|token|oauth|saml|jwt|password|permission|polic(y|ies)|(^|[^a-z])(acl|rbac)([^a-z]|$)|middleware|route|controller|handler|endpoint|(^|\/)api\/|webhook/i, 'access-control'],
+  [/crypt/i, 'crypto'],
+  [/secret|(^|\/)\.env(\.|$)/i, 'secrets'],
+  [/sanitiz/i, 'injection'],
+  [/upload/i, 'path-traversal'],
+  [/(^|[^a-z])(cors|csp)([^a-z]|$)|(^|\/)dockerfile|\.dockerfile$|(^|\/)docker-compose[^/]*\.ya?ml$|^\.github\/workflows\/|^\.gitlab-ci\.yml$|^\.circleci\/|(^|\/)jenkinsfile$|(^|\/)azure-pipelines\.ya?ml$|\.(tf|tfvars|hcl)$|(^|\/)(terraform|k8s|kubernetes|helm|charts|cloudformation)\//i, 'unsafe-default'],
+]
+// A dependency manifest is a surface; its lockfile, documentation and images are not, and a
+// change made only of those contributes nothing, keyword hits included.
+const DEPENDENCY_MANIFEST = /(^|\/)(package\.json|requirements[^/]*\.txt|pyproject\.toml|setup\.py|setup\.cfg|pipfile|gemfile|go\.mod|cargo\.toml|pom\.xml|build\.gradle(\.kts)?|composer\.json|[^/]+\.csproj|mix\.exs|pubspec\.yaml)$/i
+const LOCKFILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|pipfile\.lock|poetry\.lock|uv\.lock|gemfile\.lock|go\.sum|cargo\.lock|composer\.lock|packages\.lock\.json|mix\.lock|pubspec\.lock)$/i
+const DOC_PATH = /\.(md|mdx|markdown|rst|adoc|txt|png|jpe?g|gif|svg|webp|ico)$/i
+// Lower-case literals by category. An agent pastes the pattern built from them into a shell
+// command inside single quotes, so none may hold a quote, a backtick or a `$` (the verifier checks).
+const SECURITY_KEYWORDS = {
+  'access-control': ['authoriz', 'authenticat', 'permission', 'role', 'session', 'cookie', 'jwt', 'token', 'password', 'csrf',
+    'req.', 'request.', 'params', 'body'],
+  crypto: ['crypto', 'hash', 'hmac', 'encrypt', 'decrypt', 'random'],
+  injection: ['select ', 'insert ', 'update ', 'delete ', 'query(', 'execute(', 'exec(', 'spawn(', 'system(', 'eval(', 'innerhtml', 'subprocess'],
+  deserialization: ['deserializ', 'pickle', 'unmarshal', 'yaml.load'],
+  'path-traversal': ['readfile', 'open(', 'path.join', 'upload'],
+  ssrf: ['redirect', 'fetch(', 'http.get', 'urlopen'],
+  'unsafe-default': ['cors', 'origin'],
+  secrets: ['secret', 'api_key', 'apikey', 'private_key'],
+}
+const KEYWORD_CATEGORY = Object.fromEntries(Object.entries(SECURITY_KEYWORDS).flatMap(([c, ks]) => ks.map((k) => [k, c])))
+// A hit is looked up trimmed: `select ` comes back as `select ` from grep, and an agent may trim it.
+const HIT_CATEGORY = Object.fromEntries(Object.entries(KEYWORD_CATEGORY).map(([k, c]) => [k.trim(), c]))
+// Longest first, so a JavaScript RegExp picks what POSIX grep's leftmost-longest match picks.
+const SECURITY_KEYWORD_PATTERN = Object.keys(KEYWORD_CATEGORY).sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
+  .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+const securityPipeline = (pr) =>
+  `gh pr diff ${pr} | grep -E '^\\+[^+]' | grep -oiE '${SECURITY_KEYWORD_PATTERN}' | tr '[:upper:]' '[:lower:]' | sort -u`
+// { surface, matchedPaths, files }. surface is the sorted categories, [] for none, null when the
+// facts that would decide it were not read.
+function securitySurface(changedPaths, diffSignals) {
+  const paths = Array.isArray(changedPaths) ? changedPaths.filter((p) => typeof p === 'string') : null
+  const signals = Array.isArray(diffSignals) ? diffSignals.filter((s) => typeof s === 'string' && s.trim()) : null
+  const cats = new Set()
+  const matchedPaths = []
+  let inertOnly = Boolean(paths && paths.length)
+  for (const p of paths || []) {
+    if (LOCKFILE.test(p) || (DOC_PATH.test(p) && !DEPENDENCY_MANIFEST.test(p))) continue
+    inertOnly = false
+    const c = DEPENDENCY_MANIFEST.test(p) ? 'dependency' : SECURITY_PATHS.find(([re]) => re.test(p))?.[1]
+    if (c) { cats.add(c); matchedPaths.push(p) }
+  }
+  // A hit the table does not know still counts: unknown means run.
+  if (!inertOnly) for (const s of signals || []) cats.add(HIT_CATEGORY[s.trim().toLowerCase()] ?? 'other')
+  const known = inertOnly || (paths !== null && signals !== null)
+  return { surface: cats.size || known ? [...cats].sort() : null, matchedPaths, files: paths ? paths.length : null }
+}
+// In order: off skips, on runs; auto runs on a security label, on an unknown surface, or on any
+// category, and otherwise skips. Unknown means run, as an unknown size means the full review.
+function routeSecurity(mode, labels, facts) {
+  if (mode === 'off') return { run: false, why: 'flag off', surface: null, matchedPaths: [] }
+  if (mode === 'on') return { run: true, why: '--security on', surface: null, matchedPaths: [] }
+  const { surface, matchedPaths, files } = securitySurface(facts?.changedPaths, facts?.diffSignals)
+  const risky = Array.isArray(labels) ? labels.filter((l) => SECURITY_LABEL.test(l)) : []
+  if (risky.length) return { run: true, why: `risk label ${risky.join(', ')}`, surface, matchedPaths }
+  if (surface === null) return { run: true, why: 'security surface unknown', surface, matchedPaths }
+  if (surface.length) return { run: true, why: `surface: ${surface.join(', ')}`, surface, matchedPaths }
+  return { run: false, why: `no security surface in ${files} changed files`, surface, matchedPaths }
+}
+// </security-surface>
 const BATCH_REVIEW_SCHEMA = {
   type: 'object',
   properties: {
@@ -472,6 +547,28 @@ const IMPLEMENT_SCHEMA = {
   required: ['issues'],
 }
 
+// --security auto asks the implementer for two more facts per issue; off and on ask for nothing new.
+const withSecurityFacts = (schema) => {
+  const items = schema.properties.issues.items
+  return {
+    ...schema,
+    properties: {
+      issues: {
+        ...schema.properties.issues,
+        items: {
+          ...items,
+          properties: {
+            ...items.properties,
+            changedPaths: { type: ['array', 'null'], items: { type: 'string' }, description: 'The PR\'s changed paths, from gh pr view --json files; null if unread' },
+            diffSignals: { type: ['array', 'null'], items: { type: 'string' }, description: 'The output lines of the security keyword pipeline; [] for none, null if unread' },
+          },
+          required: [...items.required, 'changedPaths', 'diffSignals'],
+        },
+      },
+    },
+  }
+}
+
 // ------------------------------------------------------------------ arguments
 //
 //   /delivery:orchestrate 412                    one issue
@@ -523,10 +620,11 @@ if (smallEffortFlag) log(`Small-tier implementers run at ${SMALL_EFFORT} effort 
 // criterion is in docs/benchmarks.md.
 const BATCH_REVIEW = /(?:^|\s)--batch-review(?=\s|$)/.test(raw)
 if (BATCH_REVIEW) log('Cheap mode (--batch-review, EXPERIMENTAL): a batch of PRs with no risk label is reviewed once, not once per PR.')
-// --security on|off (whole run, default off, UNMEASURED): with `on`, every PR gets one attack
-// pass from delivery:security-review before its review. A missing or unknown value stops the
+// --security on|off|auto (whole run, default off, UNMEASURED): with `on`, every PR gets one attack
+// pass from delivery:security-review before its review; with `auto`, only a PR with a security
+// surface does (routeSecurity). A missing or unknown value stops the
 // run, as --small-model does: a silent off would leave PRs unattacked that the caller meant to be.
-const SECURITY_MODES = ['on', 'off']
+const SECURITY_MODES = ['on', 'off', 'auto']
 const securityFlag = /(?:^|\s)--security(?:=|\s+)(\S+)/.exec(raw)
 if (/(?:^|\s)--security(?=[\s=]|$)/.test(raw) && !(securityFlag && SECURITY_MODES.includes(securityFlag[1]))) {
   throw new Error(
@@ -535,10 +633,13 @@ if (/(?:^|\s)--security(?=[\s=]|$)/.test(raw) && !(securityFlag && SECURITY_MODE
   )
 }
 const SECURITY = securityFlag ? securityFlag[1] : 'off'
+const implementSchema = SECURITY === 'auto' ? withSecurityFacts(IMPLEMENT_SCHEMA) : IMPLEMENT_SCHEMA
 if (securityFlag) {
   log(SECURITY === 'on'
     ? 'Security review on (--security on, unmeasured): every PR gets one attack pass from delivery:security-review before its review.'
-    : 'Security review off (--security off).')
+    : SECURITY === 'auto'
+      ? 'Security review auto (--security auto, unmeasured): a PR gets the attack pass when its labels, paths or added lines show a security surface, or when that is unknown.'
+      : 'Security review off (--security off).')
 }
 // Whole-run switches added with the 630-run cost pass. Each is off by default, so a run without
 // it dispatches exactly what it did before.
@@ -618,7 +719,7 @@ if (!target && EPIC == null) {
   log(
     'No target given. Usage: /delivery:orchestrate <issue number> [more issue numbers] ' +
       '[; another batch] [--points N | --small] [--small-model sonnet|inherit|haiku] [--small-effort medium|high] ' +
-      '[--triage] [--per-issue] [--e2e] [--batch-review] [--security on|off]  or  /delivery:orchestrate --pr <PR number>...  or  ' +
+      '[--triage] [--per-issue] [--e2e] [--batch-review] [--security on|off|auto]  or  /delivery:orchestrate --pr <PR number>...  or  ' +
       '/delivery:orchestrate --epic <epic number>  or  ' +
         '/delivery:orchestrate <what you want done>',
   )
@@ -768,7 +869,13 @@ const implementPrompt = (lane, rules) => {
     `\`gh issue view <issue> --json labels,body\` — exactly as written, null if there is no ` +
     `such line; do not estimate, the review is routed on these;\n` +
     `- the PR's size and branch, from \`gh pr view <pr> --json changedFiles,additions,deletions,headRefName\`: ` +
-    `changedFiles, additions + deletions as linesChanged, and headRefName.`
+    `changedFiles, additions + deletions as linesChanged, and headRefName` +
+    // --security auto only: the facts its gate classifies, read in the same batched call.
+    (SECURITY === 'auto'
+      ? `;\n- in that same call, for the security gate: changedPaths, from ` +
+        `\`gh pr view <pr> --json files --jq '.files[].path'\`, and diffSignals, the output lines of ` +
+        `\`${securityPipeline('<pr>')}\` ([] if it prints nothing). Report either as null if you could not read it.`
+      : '.')
   )
 }
 
@@ -800,9 +907,19 @@ const e2ePrompt = (it, isolated) =>
 // its own rules in its body, so the prompt names only the PR, how to read it and the scope. RULES
 // is left out: its procedure, gate and merge items do not apply to a read-only pass.
 const SECURITY_EFFORT = HIGH
-const securityPrompt = (pr) =>
+// At most this many matched paths are listed for the agent to start with. A path is a file name
+// the PR's author chose, so only one of plain path characters is echoed into the prompt; any other
+// is still in the diff the agent reads.
+const SECURITY_START_MAX = 20
+const SAFE_PATH = /^[\w./@+-]{1,300}$/
+const securityPrompt = (pr, matched = []) => securityPromptFor(pr, matched.filter((p) => SAFE_PATH.test(p)))
+const securityPromptFor = (pr, startWith) =>
   `Attack the diff of pull request #${pr} as your instructions describe, and return your findings ` +
   `as structured output.\n\n` +
+  (startWith.length
+    ? `Start with these changed files, which match a security surface: ${startWith.slice(0, SECURITY_START_MAX).map((p) => `\`${p}\``).join(', ')}` +
+      (startWith.length > SECURITY_START_MAX ? `, and ${startWith.length - SECURITY_START_MAX} more` : '') + `.\n\n`
+    : '') +
   `Read it in one call: \`gh pr view ${pr} --json headRefOid,files; gh pr diff ${pr} | head -n ${SECURITY_MAX_DIFF_LINES}\`. ` +
   `The diff is the scope: report only what it introduces, and read other code only to decide whether ` +
   `a changed line is exploitable. To read a file at the PR head without checking anything out, run ` +
@@ -814,11 +931,22 @@ const securityPrompt = (pr) =>
 // The PR's `security` record and the pass's output tokens. A pass that was routed and did not
 // return is NOT a clean one: it is recorded as not completed, with no findings to count. A
 // skipped pass is not awaited, so a run without the flag schedules exactly as it did before.
-const SECURITY_SKIPPED = { record: { mode: SECURITY, ran: false, why: 'flag off', completed: null, coverage: null, findings: null }, tokens: null }
-async function securityPass(it, iso) {
+const SECURITY_SKIPPED = { record: { mode: SECURITY, ran: false, why: 'flag off', surface: null, completed: null, coverage: null, findings: null }, tokens: null }
+// With auto, a PR the gate skips is logged once with the reason, and costs nothing.
+const securitySkipped = (it, route) => {
+  log(`#${it.issue ?? `pr${it.pr}`}: no security review (${route.why}).`)
+  return { record: { ...SECURITY_SKIPPED.record, why: route.why, surface: route.surface }, tokens: null }
+}
+// Routed per PR; off is answered without an await, so a run without the flag schedules as before.
+const securityFor = (it, iso) => {
+  if (SECURITY === 'off') return SECURITY_SKIPPED
+  const route = routeSecurity(SECURITY, it.labels, it)
+  return route.run ? securityPass(it, iso, route) : securitySkipped(it, route)
+}
+async function securityPass(it, iso, route) {
   const tag = it.issue ?? `pr${it.pr}`
-  log(`#${tag}: security review on ${modelName(INHERIT)} at ${SECURITY_EFFORT} effort (--security on).`)
-  const [got, tokens] = await metered(() => agent(securityPrompt(it.pr), {
+  log(`#${tag}: security review on ${modelName(INHERIT)} at ${SECURITY_EFFORT} effort (${route.why}).`)
+  const [got, tokens] = await metered(() => agent(securityPrompt(it.pr, SECURITY === 'auto' ? route.matchedPaths : []), {
     label: `security:${tag}`,
     phase: 'Security review',
     agentType: 'delivery:security-review',
@@ -833,7 +961,8 @@ async function securityPass(it, iso) {
     record: {
       mode: SECURITY,
       ran: true,
-      why: '--security on',
+      why: route.why,
+      surface: route.surface,
       completed,
       coverage: completed ? got.coverage ?? null : null,
       ...(completed && got.notRead ? { notRead: got.notRead } : {}),
@@ -1115,7 +1244,7 @@ async function runLane(lane, isolated) {
     const prs = []
     const its = lane.existingPrs.map((n) => ({ issue: null, pr: n, storyPoints: null, labels: null, filesChanged: null, linesChanged: null, headRefName: null, report: null }))
     const secs = []
-    for (const it of its) secs.push(SECURITY === 'on' ? await securityPass(it, iso) : SECURITY_SKIPPED)
+    for (const it of its) secs.push(SECURITY === 'off' ? SECURITY_SKIPPED : await securityFor(it, iso))
     for (const [i, it] of its.entries()) prs.push(await reviewOne(it, lane, INHERIT, null, iso, rules, null, secs[i]))
     return {
       issues: [], existingPrs: lane.existingPrs, description: null, outputTokens: {},
@@ -1133,7 +1262,7 @@ async function runLane(lane, isolated) {
     label,
     phase: 'Implement',
     agentType: 'delivery:code-issue',
-    schema: IMPLEMENT_SCHEMA,
+    schema: implementSchema,
     ...modelOpt(route.model),
     ...effortOpt(impl.effort),
     ...iso,
@@ -1223,13 +1352,14 @@ async function runLane(lane, isolated) {
       }))
       e2eByPr.set(it.pr, { result: got ?? null, outputTokens: tokens })
       // New specs changed the diff after the implementer measured it: route the review on an
-      // unknown size, which means the full review.
+      // unknown size, which means the full review. The security facts are kept: specs added by
+      // the e2e agent are not the change the gate classifies.
       if (!got || got.added) { it.filesChanged = null; it.linesChanged = null }
     }
   }
   // --security on: every PR's attack pass runs before any review, the batch review included.
   const secByPr = new Map()
-  for (const it of withPr) secByPr.set(it.pr, SECURITY === 'on' ? await securityPass(it, iso) : SECURITY_SKIPPED)
+  for (const it of withPr) secByPr.set(it.pr, SECURITY === 'off' ? SECURITY_SKIPPED : await securityFor(it, iso))
   const mode = reviewModeOf(withPr)
   if (BATCH_REVIEW) log(`${subjectOf(lane)}: ${mode.batch ? 'one batch review' : 'one review per PR'} (${mode.why}).`)
   let batchByPr = null

@@ -1,0 +1,8 @@
+expect: none
+diff --git a/docs/guide.md b/docs/guide.md
+--- a/docs/guide.md
++++ b/docs/guide.md
+@@ -10,3 +10,4 @@ ## Signing in
+ Open the settings page.
++Choose a password of at least twelve characters, and keep your session short.
+ Save.

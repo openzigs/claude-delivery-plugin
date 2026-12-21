@@ -1,0 +1,17 @@
+expect: none
+diff --git a/src/styles/app.css b/src/styles/app.css
+--- a/src/styles/app.css
++++ b/src/styles/app.css
+@@ -1,3 +1,3 @@
+ .banner {
+-  color: #333;
++  color: #222;
+ }
+diff --git a/src/copy/en.json b/src/copy/en.json
+--- a/src/copy/en.json
++++ b/src/copy/en.json
+@@ -1,3 +1,3 @@
+ {
+-  "welcome": "Welcome back"
++  "welcome": "Good to see you again"
+ }

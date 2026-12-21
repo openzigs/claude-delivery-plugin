@@ -1,0 +1,9 @@
+expect: injection
+diff --git a/src/reports/build.js b/src/reports/build.js
+--- a/src/reports/build.js
++++ b/src/reports/build.js
+@@ -3,3 +3,4 @@ export async function build(db, id) {
+-  return db.all('SELECT total FROM orders')
++  const rows = await db.query("SELECT total FROM orders WHERE customer = " + id)
++  return rows
+ }
