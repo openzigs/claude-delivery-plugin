@@ -27,8 +27,12 @@ const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s.leng
 // Everything read from the machine, as plain data, so assess() can be tested without one.
 export function gather(cwd, { gh = true, run = execFileSync } = {}) {
   const facts = {
-    claudeMd: size(join(cwd, 'CLAUDE.md')), agentsMd: size(join(cwd, 'AGENTS.md')),
+    // Claude Code loads ./CLAUDE.md or ./.claude/CLAUDE.md as project instructions.
+    claudeMd: size(join(cwd, 'CLAUDE.md')) ?? size(join(cwd, '.claude/CLAUDE.md')),
+    claudeMdAt: size(join(cwd, 'CLAUDE.md')) != null ? 'CLAUDE.md' : '.claude/CLAUDE.md',
+    agentsMd: size(join(cwd, 'AGENTS.md')),
     deliveryMd: size(join(cwd, '.claude/delivery.md')),
+    allowRules: null,
     shadowedAgents: [], workflows: null, prWorkflows: null, playwrightConfig: false,
     gh: null, ciSeconds: null, ciRuns: 0, openIssues: null, withPoints: null,
   }
@@ -40,6 +44,14 @@ export function gather(cwd, { gh = true, run = execFileSync } = {}) {
     facts.workflows = files.length
     facts.prWorkflows = files.filter((f) => /^\s*pull_request(_target)?\s*:|\bon:\s*\[?[^\n\]]*\bpull_request\b/m.test(readFileSync(join(cwd, '.github/workflows', f), 'utf8'))).length
   } catch { facts.workflows = 0; facts.prWorkflows = 0 }
+  // Project-level permission allow rules, committed or local. User-level settings may hold more;
+  // this reads the project only, so a missing list is INFO, not WARN.
+  for (const f of ['.claude/settings.json', '.claude/settings.local.json']) {
+    try {
+      const allow = JSON.parse(readFileSync(join(cwd, f), 'utf8'))?.permissions?.allow
+      if (Array.isArray(allow)) facts.allowRules = (facts.allowRules ?? 0) + allow.length
+    } catch { /* absent or unreadable */ }
+  }
   facts.playwrightConfig = ['ts', 'js', 'mts', 'mjs', 'cjs'].some((e) => existsSync(join(cwd, `playwright.config.${e}`)))
   if (!gh) return facts
   const q = (args) => JSON.parse(run('gh', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000 }))
@@ -65,12 +77,14 @@ export function assess(f) {
   const out = []
   const add = (level, text) => out.push({ level, text })
   const instr = f.claudeMd ?? f.agentsMd
-  const name = f.claudeMd != null ? 'CLAUDE.md' : 'AGENTS.md'
+  const name = f.claudeMd != null ? (f.claudeMdAt || 'CLAUDE.md') : 'AGENTS.md'
   if (instr == null) add('WARN', 'No CLAUDE.md or AGENTS.md: every agent infers the build, test and lint commands and says so in its report. docs/templates/CLAUDE.md is a starting point.')
   else if (instr > INSTRUCTION_FILE_BUDGET) add('WARN', `${name} is ${kb(instr)}, over the ${kb(INSTRUCTION_FILE_BUDGET)} budget. It is injected into every dispatched agent and re-read on every turn; move detail into topic files it links to.`)
   else add('OK', `${name} is ${kb(instr)}, inside the ${kb(INSTRUCTION_FILE_BUDGET)} budget.`)
   if (f.deliveryMd == null) add('INFO', 'No .claude/delivery.md. That is fine; it is where gate commands, owner-only criteria and known traps go when CLAUDE.md should stay small (docs/templates/delivery.md).')
   else add('OK', `.claude/delivery.md is present (${kb(f.deliveryMd)}).`)
+  if (f.allowRules) add('OK', `${f.allowRules} permission allow rule(s) in .claude/settings.json or .claude/settings.local.json.`)
+  else add('INFO', 'No permission allow rules in .claude/settings.json or .claude/settings.local.json. Unless your user settings already allow them, an agent\'s gate, git and gh commands each prompt, or wait on auto mode\'s check; /fewer-permission-prompts builds a list from past sessions.')
   if (f.shadowedAgents.length) add('WARN', `.claude/agents/ overrides plugin agent(s) ${f.shadowedAgents.join(', ')}: the workflow dispatches the project's copy, silently (docs/precedence-and-gotchas.md, 1).`)
   if (!f.workflows) add('WARN', 'No .github/workflows: there is no CI for a PR, so every run reports CI as not configured and rests on the local gate.')
   else if (!f.prWorkflows) add('WARN', `${f.workflows} workflow file(s), none triggered by pull_request: the implementer's CI wait finds no checks.`)

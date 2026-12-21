@@ -404,7 +404,7 @@ that has `Skill` in its `tools:` invoke it.
 | `/delivery:code-issue` | The full implement-an-issue procedure: plan, branch, TDD loop, security scan, CI, PR |
 | `/delivery:code-review` | The full review procedure: requirements, design, OWASP, quality, performance, tests, docs, publish |
 | `/delivery:cost-report` | Per-run, per-phase cost table from saved workflow results; read-only. See [reading the cost of a run](#reading-the-cost-of-a-run) |
-| `/delivery:doctor` | Is this repository ready: instruction-file size, `.claude/delivery.md`, shadowed agents, CI on pull requests and its duration, story-point coverage; read-only |
+| `/delivery:doctor` | Is this repository ready: instruction-file size, `.claude/delivery.md`, permission allow rules, shadowed agents, CI on pull requests and its duration, story-point coverage; read-only |
 | `/delivery:e2e-test` | Map acceptance criteria to Playwright specs, Page Object Model, accessible locators |
 | `/delivery:epic-planner` | Epic and sub-issue structure, Mermaid diagrams, story points, phase ordering |
 | `/delivery:handoff` | Write `.claude/handoff.md` so work continues in a fresh session; `resume` reads it back. See [long sessions](long-sessions.md) |

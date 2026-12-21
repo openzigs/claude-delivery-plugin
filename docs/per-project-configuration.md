@@ -134,6 +134,21 @@ on demand, when the task touches that topic, and the rest of the pipeline never 
 them. A rule an agent must obey on *every* task belongs in `CLAUDE.md`; everything else is
 reference material and belongs one link away.
 
+A `CLAUDE.md` can also live at `.claude/CLAUDE.md`; Claude Code loads either, and
+`/delivery:doctor` reads either, preferring the root one. Use `.claude/` when the repository is
+itself a Claude Code plugin: `claude plugin validate --strict` rejects a `CLAUDE.md` at a plugin's
+root, because it would not ship to the people who install it.
+
+## A permission allowlist
+
+Not an instruction file, but it decides how smoothly a run goes. Every gate command, `git` and
+`gh` call an agent makes is a tool call that Claude Code checks against your permission rules.
+With no rule that allows it, each one prompts, or in auto mode waits on that mode's check. List
+the commands your gates need under `permissions.allow` in `.claude/settings.json` (committed, for
+everyone) or `.claude/settings.local.json` (yours only). `/fewer-permission-prompts` builds the
+list from your past sessions. `/delivery:doctor` counts the rules it finds in either file; it
+cannot see your user-level settings, so it reports none as INFO, never as a warning.
+
 ## What not to put in either file
 
 - **Bare issue references.** `#412` is meaningful inside your repository and meaningless in a
