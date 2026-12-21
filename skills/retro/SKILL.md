@@ -59,6 +59,9 @@ not that nothing went wrong in the runs.
 
 Write at most one short paragraph, and only from what the output itself says:
 
+- The **security pass** block appears only when a run used `--security on` or `auto`. Its
+  `did not return` line counts passes that returned nothing: they were not security-checked, which
+  is not the same as finding nothing.
 - Take the lines under **what this suggests** as they are. Do not add a suggestion the script did
   not print, and do not recompute or reinterpret a figure.
 - If the maintainer asked what to add to `.claude/delivery.md`, draft the lines **in your reply**,

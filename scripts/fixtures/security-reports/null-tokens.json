@@ -1,0 +1,163 @@
+{
+  "batches": [
+    {
+      "issues": [
+        801
+      ],
+      "description": null,
+      "implementModel": "session model",
+      "implementEffort": "high",
+      "implementEffortWhy": "synthetic",
+      "outputTokens": {
+        "implement": null
+      },
+      "reviewMode": "per-pr",
+      "implemented": [],
+      "notImplemented": [],
+      "noPr": [],
+      "prs": [
+        {
+          "issue": 801,
+          "pr": 1801,
+          "reviewScope": "full",
+          "reviewRouting": "5 story points",
+          "security": {
+            "mode": "on",
+            "ran": true,
+            "why": "--security on",
+            "surface": null,
+            "completed": true,
+            "coverage": "diff",
+            "findings": [
+              {
+                "severity": "high",
+                "location": "src/auth/session.js:40",
+                "summary": "Synthetic: a session that never expires.",
+                "blocking": true,
+                "source": "security"
+              }
+            ],
+            "challenge": {
+              "ran": true,
+              "completed": true,
+              "challenged": 1,
+              "refuted": 0
+            },
+            "recheck": {
+              "ran": true,
+              "why": "a blocking security finding was in the fix",
+              "base": "2222222222222222222222222222222222222222",
+              "completed": true,
+              "coverage": "diff",
+              "closed": [
+                {
+                  "index": 1,
+                  "location": "src/auth/session.js:40",
+                  "blocking": true,
+                  "closed": true,
+                  "evidence": "src/auth/session.js:42 sets an expiry"
+                }
+              ],
+              "findings": [],
+              "challenge": {
+                "ran": false,
+                "completed": null,
+                "challenged": 0,
+                "refuted": 0
+              }
+            }
+          },
+          "review": {
+            "pr": 1801,
+            "recommendation": "Recommendation: do not merge",
+            "blocking": true,
+            "findings": [],
+            "verification": "synthetic"
+          },
+          "reviewCompleted": true,
+          "blockingFindings": true,
+          "fix": {
+            "changed": [],
+            "declined": [],
+            "gates": {
+              "passed": true,
+              "pushed": true
+            }
+          },
+          "reReview": {
+            "pr": 1801,
+            "recommendation": "Recommendation: merge",
+            "blocking": false,
+            "findings": [],
+            "verification": "synthetic"
+          },
+          "stillBlocking": false,
+          "models": {
+            "implement": "session model",
+            "security": "session model",
+            "challenge": "sonnet",
+            "review": "session model",
+            "fix": "sonnet",
+            "securityRecheck": "session model",
+            "rereview": "sonnet"
+          },
+          "effort": {
+            "implement": "high",
+            "security": "high",
+            "challenge": "high",
+            "review": "high",
+            "fix": "medium",
+            "securityRecheck": "high",
+            "rereview": "medium"
+          },
+          "outputTokens": {
+            "security": null,
+            "challenge": null,
+            "review": null,
+            "fix": null,
+            "securityRecheck": null,
+            "rereview": null
+          },
+          "findingCounts": {
+            "review": {
+              "critical": 0,
+              "high": 0,
+              "medium": 0,
+              "low": 0,
+              "nit": 0
+            },
+            "rereview": {
+              "critical": 0,
+              "high": 0,
+              "medium": 0,
+              "low": 0,
+              "nit": 0
+            },
+            "security": {
+              "critical": 0,
+              "high": 1,
+              "medium": 0,
+              "low": 0,
+              "nit": 0
+            },
+            "securityRecheck": {
+              "critical": 0,
+              "high": 0,
+              "medium": 0,
+              "low": 0,
+              "nit": 0
+            }
+          }
+        }
+      ],
+      "reviewCompleted": true
+    }
+  ],
+  "cheapMode": false,
+  "triage": null,
+  "awaitingOwner": [],
+  "reviewCompleted": true,
+  "merged": false,
+  "suggestedProjectNotes": [],
+  "note": "Synthetic fixture: nothing was merged."
+}
