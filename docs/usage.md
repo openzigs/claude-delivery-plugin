@@ -255,6 +255,21 @@ attack prompt lists the matched paths first. `--pr` gets the same gate and route
 `off` or `on` no gate is dispatched, and in every mode the implementer's prompt and schema are the
 ones with no flag.
 
+**Who publishes the security findings.** The security agents write nothing to GitHub, so the
+code review publishes the security findings. Its prompt lists each one as severity, location,
+summary and status (`blocking`, `non-blocking`, or `refuted: <evidence>`), never the exploit, and
+tells the reviewer to publish them under a `### Security pass` heading, attributed to the security
+pass, without re-verifying them and without returning them in its own findings: the workflow
+merges them itself, and a review finding at a security finding's location is counted once, as the
+security pass's (unless the review blocks there and the security record does not). The review
+narrows its Step 4 only when all of these hold: the security pass returned, it reported
+`coverage: diff`, and the narrowing replaces the OWASP category sweep with "report a security
+problem you notice in the other steps" while the protected and ignored path checks still apply.
+If the pass did not return, or its coverage was `partial`, the prompt says so and Step 4 runs in
+full. With no pass routed the review prompt is exactly the one without `--security`. A light
+review keeps its sentence that escalates to the full procedure. With `--batch-review` each PR's
+section sits under its own number and is narrowed on its own. This saving is unmeasured.
+
 **The security challenge.** When the attack pass returns at least one blocking finding,
 `delivery:security-challenge` tries to disprove each one (phase *Security challenge*, label
 `challenge:<issue>`, one dispatch per PR, on Sonnet at `high` effort whatever `--small-model` says).

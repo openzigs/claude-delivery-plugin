@@ -253,6 +253,16 @@ of the haiku gate read alone
   attack prompt lists the matched paths first. `--pr` gets the same gate, so it routes on the same facts.
   With `off` or `on` no gate is dispatched, and with any mode the implementer's prompt and schema are
   the ones with no flag.
+- **Who publishes the security findings.** The security agents write nothing to GitHub, so the
+  code review publishes the security findings: its prompt lists each one (severity, location,
+  summary, and `blocking`, `non-blocking` or `refuted: <evidence>`, never the exploit), and the
+  reviewer puts them under a `### Security pass` heading in its review without re-verifying them
+  or returning them as its own. When the pass returned and reported `coverage: diff`, the review
+  narrows its Step 4: it skips the OWASP category sweep and reports only a security problem it
+  notices during the other steps (the protected and ignored path checks still apply). If the pass
+  did not return or read only part of the diff, Step 4 runs in full. With no pass routed the
+  review prompt is unchanged. A review finding at a security finding's location is counted once,
+  as the security pass's. This saving is unmeasured.
 - **The security challenge** (with `--security on` or `auto`): when the attack pass returns a
   blocking finding, `delivery:security-challenge` tries to disprove each blocking finding (phase
   *Security challenge*, one dispatch per PR, on Sonnet at `high` effort whatever `--small-model`
@@ -696,6 +706,16 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.15.0
+
+- **The code review publishes the security findings.** With `--security on` or `auto`, the review
+  prompt (per PR, and per PR inside a `--batch-review` prompt) lists the security pass's findings
+  with their status, refuted ones with the challenge's evidence, and the reviewer publishes them
+  under `### Security pass`. When the pass returned with `coverage: diff`, the review narrows its
+  Step 4 instead of repeating the OWASP sweep; otherwise Step 4 runs in full. A review finding at
+  a security finding's location is counted once. Without a security pass the review prompt is
+  unchanged. The saving is unmeasured.
 
 ### What changed in 0.14.0
 
