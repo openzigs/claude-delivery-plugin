@@ -535,7 +535,14 @@ fired. It runs `scripts/findings-report.mjs`, which prints:
   findings changed and declined, withheld and suppressed;
 - **blocking findings by class** (tests, requirements, security, CI, docs, scope, owner-or-wait)
   and by the top-level directory they point at;
-- **what this suggests**: lines that fire on fixed thresholds, each stating its own evidence;
+- **security pass**, only for runs with `--security on` or `auto`: PRs gated in and out with the
+  reasons counted (a file count in a reason is shown as `<n>`), surfaces by category, blocking
+  security findings raised, refuted by the challenge and surviving, blocking findings still open at
+  the re-check, `auto` passes that found nothing, and passes that did not return (not counted as
+  finding nothing);
+- **what this suggests**: lines that fire on fixed thresholds, each stating its own evidence. With
+  the security block, one fires when most `auto` passes found nothing (the gate is wider than the
+  project needs) and one when most blocking security findings were refuted;
 - **the project notes the reviews suggested**, deduplicated, with how often each recurred.
 
 It prints counts and those notes, never a finding's text. The classes are keyword counts, a
@@ -592,6 +599,15 @@ the `skipped` line (`without a start time`). When nothing is found it prints
 `no runs found under <dir>` rather than an empty table; when runs were found but `--since`
 excluded them all, it prints `no runs match --since <date> (N found under <dir>)`. That layout is undocumented (checked on Claude Code 2.1.308) and may change
 between versions.
+
+With `--security on` or `auto`, each PR also gets a row for each security step that ran, in
+pipeline order: `Security gate`, `Security review`, `Security challenge` before its `Review`, and
+`Security re-check gate`, `Security re-check`, `Security re-check challenge` after its `Fix`. A PR
+the gate skipped has no `Security review` row. A pass that was routed and returned nothing prints
+`SECURITY REVIEW DID NOT RETURN` (or `SECURITY RE-CHECK DID NOT RETURN`) with findings `n/a`, never
+zeros. The rows count in the run's total and in the per-phase trend, and the totals add
+`findings security` and `findings recheck` lines that leave out a pass that did not return. A
+result saved before these fields existed reports exactly as it did.
 
 The skill runs `scripts/cost-report.mjs`,
 which does every sum, and shows only the metrics: never a result's `research`, `plan`,

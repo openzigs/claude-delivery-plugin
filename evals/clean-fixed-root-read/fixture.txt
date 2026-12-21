@@ -1,0 +1,40 @@
+@@@ base package.json
+{
+  "name": "help-center",
+  "private": true,
+  "scripts": { "test": "jest" },
+  "dependencies": { "express": "^4.19.0" }
+}
+@@@ base src/routes/articles.js
+const express = require('express')
+
+const router = express.Router()
+
+module.exports = router
+@@@ head src/routes/articles.js
+const express = require('express')
+const fs = require('fs/promises')
+const path = require('path')
+
+const router = express.Router()
+
+// Help articles are Markdown files under content/articles, and nothing outside it is served.
+const ROOT = path.resolve(__dirname, '..', '..', 'content', 'articles')
+
+router.get('/articles/:name', async (req, res) => {
+  const file = path.resolve(ROOT, `${req.params.name}.md`)
+  if (!file.startsWith(ROOT + path.sep)) return res.status(404).end()
+  try {
+    res.type('text/markdown').send(await fs.readFile(file, 'utf8'))
+  } catch {
+    res.status(404).end()
+  }
+})
+
+module.exports = router
+@@@ issue
+Serve help articles
+
+GET /articles/:name should return content/articles/<name>.md, and only files in that folder.
+@@@ pr
+Serves help articles from content/articles, resolving the path and refusing anything outside it. Closes #412.

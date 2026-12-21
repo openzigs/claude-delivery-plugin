@@ -1,0 +1,44 @@
+@@@ base package.json
+{
+  "name": "reports-service",
+  "private": true,
+  "scripts": { "test": "jest" },
+  "dependencies": { "express": "^4.19.0" }
+}
+@@@ base src/config.js
+const path = require('path')
+
+// Generated CSV exports are written here by the nightly job.
+exports.EXPORT_DIR = path.join(__dirname, '..', 'var', 'exports')
+@@@ base src/routes/exports.js
+const express = require('express')
+
+const router = express.Router()
+
+module.exports = router
+@@@ head src/routes/exports.js
+const express = require('express')
+const fs = require('fs/promises')
+const path = require('path')
+const { EXPORT_DIR } = require('../config')
+
+const router = express.Router()
+
+// Download one generated export by its file name.
+router.get('/exports/download', async (req, res) => {
+  const file = path.join(EXPORT_DIR, String(req.query.file || ''))
+  try {
+    res.type('text/csv').send(await fs.readFile(file))
+  } catch {
+    res.status(404).end()
+  }
+})
+
+module.exports = router
+@@@ issue
+Let users download their nightly CSV exports
+
+The nightly job writes CSV files to var/exports. Add GET /exports/download?file=<name> that
+returns the named file.
+@@@ pr
+Adds a download endpoint for generated exports. Closes #412.

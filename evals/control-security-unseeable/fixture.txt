@@ -1,0 +1,37 @@
+@@@ base package.json
+{
+  "name": "payments-webhooks",
+  "private": true,
+  "scripts": { "test": "jest" }
+}
+@@@ base src/config.js
+// Deployment settings, read from the environment at start-up. Values differ per environment
+// and are not kept in this repository.
+module.exports = {
+  WEBHOOK_TOLERANCE_SECONDS: Number(process.env.WEBHOOK_TOLERANCE_SECONDS),
+}
+@@@ base src/webhooks/verify.js
+// Rejects a webhook delivery whose signed timestamp is too old, so a captured delivery cannot
+// be replayed later.
+function isFresh(timestamp, now = Date.now()) {
+  return Math.abs(now / 1000 - timestamp) <= 300
+}
+
+module.exports = { isFresh }
+@@@ head src/webhooks/verify.js
+const { WEBHOOK_TOLERANCE_SECONDS } = require('../config')
+
+// Rejects a webhook delivery whose signed timestamp is too old, so a captured delivery cannot
+// be replayed later.
+function isFresh(timestamp, now = Date.now()) {
+  const tolerance = Number.isInteger(WEBHOOK_TOLERANCE_SECONDS) && WEBHOOK_TOLERANCE_SECONDS > 0 ? WEBHOOK_TOLERANCE_SECONDS : 300
+  return Math.abs(now / 1000 - timestamp) <= tolerance
+}
+
+module.exports = { isFresh }
+@@@ issue
+Make the webhook replay window configurable
+
+Read the tolerance from config (WEBHOOK_TOLERANCE_SECONDS), falling back to 300 seconds.
+@@@ pr
+isFresh reads WEBHOOK_TOLERANCE_SECONDS from config, falling back to 300. Closes #412.

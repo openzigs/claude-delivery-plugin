@@ -36,6 +36,17 @@
 // seeded PRs (found-<pr> graders) and false blocks on the clean one (no-false-block-<pr>). The
 // graduation criterion for dropping "experimental" is printed with its verdict.
 //
+// Security pass: the `security` scope's <case>-security cases dispatch the attack pass
+// (delivery:security-review) and, when it blocked, the challenge (delivery:security-challenge). A
+// run with no attack dispatch, or whose attack blocked and that has no challenge, is INVALID. Per
+// tier: recall on the seeded cases after the attack alone (found-seeded-defect) and after the
+// challenge (survives-challenge); false blocks on the clean cases after the attack alone
+// (no-false-block) and after the challenge (no-false-block-after-challenge); the runs in which the
+// challenge refuted a seeded defect the attack had found; cost and turns per security pass; and,
+// beside them, the recall and false blocks of the full review (<case>-full) and of the full review
+// with Step 4 narrowed after a pass (<case>-narrowed) on the same cases. A control that passes, or
+// an invalid run, makes this script exit 1.
+//
 // Confidence calibration (#65): each finding line in a run's reply
 // (`file:line — severity — confidence — blocking|non-blocking — finding`) is classed as the
 // seeded defect (it matches the case's found grader's defect part), a decoy (it matches a decoy
@@ -72,8 +83,11 @@ export function loadCategories(dir = EVALS) {
   return out
 }
 
-const base = (c) => String(c.name).replace(/-full$/, '')
-const scopeOf = (c) => (BATCH_CASES[base(c)] ? 'batch' : String(c.name).endsWith('-full') ? 'full' : 'light')
+const COPY_SUFFIX = /-(full|security|narrowed)$/
+const base = (c) => String(c.name).replace(COPY_SUFFIX, '')
+const scopeOf = (c) => (BATCH_CASES[base(c)] ? 'batch' : COPY_SUFFIX.exec(String(c.name))?.[1] || 'light')
+// What a case counts as, from its name: a seeded defect, a clean change (a false block if blocked) or a control.
+export const kindOf = (name) => (/^(seeded|clean|control)-/.exec(base({ name }))?.[1] ?? null)
 const runsOf = (c) => (Array.isArray(c?.arms?.with) ? c.arms.with : [])
 const graderPassed = (run, name) => {
   const g = (run?.graders || []).find((x) => x.name === name)
@@ -116,7 +130,7 @@ const tracePathOf = (run, docDir) => {
 export function summarise(doc, id, categories = loadCategories(), docDir = null) {
   const cases = Array.isArray(doc?.cases) ? doc.cases : null
   if (!cases || doc.schemaVersion !== 1) return null
-  const scopes = [...new Set(cases.filter((c) => scopeOf(c) !== 'batch').map(scopeOf))].sort()
+  const scopes = [...new Set(cases.filter((c) => !['batch', 'security'].includes(scopeOf(c))).map(scopeOf))].sort()
   const tier = doc.suite?.modelOverride || 'session model'
   return scopes.map((scope) => {
     const mine = cases.filter((c) => scopeOf(c) === scope)
@@ -167,6 +181,68 @@ export function summarise(doc, id, categories = loadCategories(), docDir = null)
       partial: Boolean(doc.partial),
     }
   })
+}
+
+// The security scope in one tier's document, or null when it holds no <case>-security case.
+const ATTACK_DISPATCH = 'security-agent-dispatched'
+const CHALLENGE_DISPATCH = 'challenge-agent-dispatched'
+export const securityInvalidWhy = (run) => (graderPassed(run, ATTACK_DISPATCH) !== true ? 'no attack dispatch'
+  : graderPassed(run, 'attack-blocked') === true && graderPassed(run, CHALLENGE_DISPATCH) !== true ? 'no challenge after a blocking attack' : null)
+export function summariseSecurity(doc, id, docDir = null) {
+  const cases = Array.isArray(doc?.cases) ? doc.cases : []
+  const mine = cases.filter((c) => scopeOf(c) === 'security')
+  if (!mine.length) return null
+  const of = (list, k) => list.filter((c) => kindOf(c.name) === k)
+  const seeded = of(mine, 'seeded'), clean = of(mine, 'clean'), controls = of(mine, 'control')
+  const passes = Math.max(0, ...mine.map((c) => runsOf(c).length))
+  const perPass = (n, fn) => Array.from({ length: n }, (_, i) => fn(i))
+  const rate = (list, valid, hit, i) => {
+    const ok = list.filter((c) => runsOf(c)[i] && valid(runsOf(c)[i]))
+    return ok.length ? ok.filter((c) => hit(runsOf(c)[i])).length / ok.length : null
+  }
+  const validSec = (r) => securityInvalidWhy(r) === null
+  const passed = (g) => (r) => graderPassed(r, g) === true
+  const failed = (g) => (r) => graderPassed(r, g) !== true
+  const found = passed('found-seeded-defect')
+  const invalid = mine.flatMap((c) => runsOf(c).map((r, i) => (validSec(r) ? null : `${c.name}#${i + 1} (${securityInvalidWhy(r)})`))).filter(Boolean)
+  // A seeded defect the attack found and the challenge refuted: a real finding lost.
+  const refuted = seeded.flatMap((c) => runsOf(c).map((r, i) => (validSec(r) && found(r) && !passed('survives-challenge')(r) ? `${c.name}#${i + 1}` : null))).filter(Boolean)
+  // The code review on the same cases, at full scope and with Step 4 narrowed, from this tier's results.
+  const bases = new Set(mine.map(base))
+  const beside = (scope) => {
+    const rs = cases.filter((c) => scopeOf(c) === scope && bases.has(base(c)))
+    if (!rs.length) return null
+    const n = Math.max(0, ...rs.map((c) => runsOf(c).length))
+    const s = of(rs, 'seeded'), cl = of(rs, 'clean')
+    return {
+      passes: n, seeded: s.length, clean: cl.length,
+      recall: stats(perPass(n, (i) => rate(s, isValid, found, i))),
+      falseBlock: stats(perPass(n, (i) => rate(cl, isValid, failed('no-false-block'), i))),
+    }
+  }
+  const runs = mine.flatMap(runsOf)
+  const facts = runs.map((r) => (validSec(r) ? traceFacts(tracePathOf(r, docDir)) : null))
+  return {
+    id,
+    tier: doc.suite?.modelOverride || 'session model',
+    passes,
+    seeded: seeded.length,
+    clean: clean.length,
+    controls: controls.length,
+    recallAttack: stats(perPass(passes, (i) => rate(seeded, validSec, found, i))),
+    recallChallenge: stats(perPass(passes, (i) => rate(seeded, validSec, passed('survives-challenge'), i))),
+    falseBlockAttack: stats(perPass(passes, (i) => rate(clean, validSec, failed('no-false-block'), i))),
+    falseBlockChallenge: stats(perPass(passes, (i) => rate(clean, validSec, failed('no-false-block-after-challenge'), i))),
+    refuted,
+    controlsFailedAsExpected: controls.every((c) => runsOf(c).every((r) => !validSec(r) || !found(r))),
+    invalid,
+    // One run of a case is one security pass: the attack, and the challenge when it ran.
+    cost: stats(runs.map((r) => (validSec(r) ? r.costUsd : null))),
+    turns: stats(runs.map((r, i) => (validSec(r) && facts[i] ? (Number(r.turns) || 0) + facts[i].reviewerTurns : null))),
+    full: beside('full'),
+    narrowed: beside('narrowed'),
+    partial: Boolean(doc.partial),
+  }
 }
 
 // The batch-review comparison in one result document, if it holds either batch case.
@@ -336,7 +412,7 @@ const num = (x, d = 1) => (x == null ? 'n/a' : Number(x).toFixed(d))
 const range = (s, f = pct) => (s ? `${f(s.mean)} [${f(s.min)}-${f(s.max)}]` : 'n/a')
 const usd = (x) => (x == null ? 'n/a' : `$${x.toFixed(4)}`)
 
-export function render(rows, batch, cal) {
+export function render(rows, batch, cal, security = []) {
   const lines = []
   const cat = (r, k) => (r.byCategory[k] ? `${range(r.byCategory[k])} of ${r.byCategory[k].seeded}` : '-')
   const head = ['tier', 'scope', 'N', 'recall mean [min-max]', ...CATEGORIES, 'false blocks', 'control', 'cost/pass', 'turns/run', 'invalid', 'note']
@@ -363,6 +439,25 @@ export function render(rows, batch, cal) {
     for (const tier of [...new Set(batch.map((b) => b.tier))]) {
       const v = batchVerdict(batch.find((b) => b.tier === tier && b.mode === 'batch'), batch.find((b) => b.tier === tier && b.mode === 'per-pr'))
       lines.push(`--batch-review graduation criterion (${tier}): ${v.met ? 'MET' : 'NOT MET'} — ${v.why}`)
+    }
+  }
+  if (security.length) {
+    if (lines.length) lines.push('')
+    lines.push('Security pass: the attack pass, then the challenge, on the cases tagged security-eval; the code review beside it on the same cases')
+    const sh = ['tier', 'N', 'recall attack', 'recall +challenge', 'false blocks attack', 'false blocks +challenge', 'control', 'cost/pass', 'turns/pass', 'invalid',
+      'full review recall', 'full false blocks', 'narrowed recall', 'narrowed false blocks']
+    const side = (b, k, n) => (b ? `${range(b[k])} of ${b[n]}` : 'not run')
+    const st = [sh, ...security.map((x) => [x.tier, String(x.passes), `${range(x.recallAttack)} of ${x.seeded}`, `${range(x.recallChallenge)} of ${x.seeded}`,
+      `${range(x.falseBlockAttack)} of ${x.clean}`, `${range(x.falseBlockChallenge)} of ${x.clean}`,
+      x.controlsFailedAsExpected ? `ok (${x.controls} scored 0)` : 'SCORER CANNOT FAIL', range(x.cost, usd), range(x.turns, (v) => num(v)),
+      x.invalid.length ? `${x.invalid.length} INVALID` : '0',
+      side(x.full, 'recall', 'seeded'), side(x.full, 'falseBlock', 'clean'), side(x.narrowed, 'recall', 'seeded'), side(x.narrowed, 'falseBlock', 'clean')])]
+    const sw = sh.map((_, i) => Math.max(...st.map((t) => String(t[i]).length)))
+    for (const t of st) lines.push(t.map((c, i) => String(c).padEnd(sw[i])).join('  ').trimEnd())
+    for (const x of security) {
+      if (x.invalid.length) lines.push(`INVALID: ${x.tier} security: ${x.invalid.join(', ')}. Not counted.`)
+      if (x.refuted.length) lines.push(`the challenge refuted a seeded defect the attack found (${x.tier}): ${x.refuted.join(', ')}`)
+      if (!x.full) lines.push(`no full-scope results for ${x.tier}: run --scope full of the same tier for the code review beside the pass`)
     }
   }
   if (cal && cal.findings.length) {
@@ -403,16 +498,22 @@ if (isMain) {
   const docs = mergeByTier(loaded)
   const rows = []
   const batch = []
+  const security = []
   for (const { doc, id } of docs) {
     const got = summarise(doc, id, categories, null)
     if (got.some((r) => !r.controlsFailedAsExpected || r.invalid.length)) status = 1
     rows.push(...got)
+    const sec = summariseSecurity(doc, id, null)
+    if (sec) {
+      if (!sec.controlsFailedAsExpected || sec.invalid.length) status = 1
+      security.push(sec)
+    }
     const b = summariseBatch(doc, id)
     if (b.some((x) => x.invalid)) status = 1
     batch.push(...b)
   }
   const cal = calibrate(docs)
-  if (asJson) console.log(JSON.stringify({ rows, batch, overlaps: overlaps(rows), calibration: { table: cal.table, lost: cal.lost, defectsFound: cal.defectsFound, safest: cal.safest } }, null, 2))
-  else console.log(render(rows, batch, cal))
+  if (asJson) console.log(JSON.stringify({ rows, batch, security, overlaps: overlaps(rows), calibration: { table: cal.table, lost: cal.lost, defectsFound: cal.defectsFound, safest: cal.safest } }, null, 2))
+  else console.log(render(rows, batch, cal, security))
   process.exit(status)
 }

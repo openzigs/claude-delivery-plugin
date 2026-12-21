@@ -2942,6 +2942,137 @@ console.log('\n== scripts/cost-report.mjs ==')
 
 // --discover: the persisted runs of the cwd's project, from a synthetic config tree.
 // The tree mirrors Claude Code 2.1.308's layout; every file in it is hand-built.
+// --------------------------------------------- the security phases in both reports
+// The security pass's rows in cost-report and its block in findings-report (/delivery:retro), over
+// synthetic fixtures: attack, challenge and re-check all measured; auto skipping every PR; a pass
+// that did not return; and null tokens. Every older fixture must report byte for byte as it did
+// before these rows existed: scripts/fixtures/report-golden.json holds that output. Each key is
+// `<script> [--json] <fixture dir>`, each value that command's { status, stdout }. A change that
+// means to alter an older result's report regenerates the file the same way and says so in its PR.
+console.log('\n== the security phases in cost-report and findings-report ==')
+{
+  const c = (cond, msg) => (cond ? ok(`security reports: ${msg}`) : bad(`security reports: ${msg}`))
+  const SEC = join(ROOT, 'scripts/fixtures/security-reports')
+  const node = (script, ...a) => spawnSync(process.execPath, [join(ROOT, `scripts/${script}.mjs`), ...a], { encoding: 'utf8' })
+  const parse = (r) => { try { return JSON.parse(r.stdout) } catch { return null } }
+
+  const golden = JSON.parse(readFileSync(join(ROOT, 'scripts/fixtures/report-golden.json'), 'utf8'))
+  const drift = Object.entries(golden).filter(([key, want]) => {
+    const [script, ...rest] = key.split(' ')
+    const got = node(script, ...rest.slice(0, -1), join(ROOT, 'scripts/fixtures', rest[rest.length - 1]))
+    return got.status !== want.status || got.stdout !== want.stdout
+  }).map(([k]) => k)
+  c(Object.keys(golden).length === 28 && drift.length === 0,
+    `every older fixture directory reports byte for byte as before, in text and --json, from both scripts (${Object.keys(golden).length} outputs${drift.length ? `; changed: ${drift.join(', ')}` : ''})`)
+
+  const cr = parse(node('cost-report', '--json', SEC)) || { runs: [], totals: {} }
+  const text = node('cost-report', SEC).stdout
+  const runOf = (id) => cr.runs.find((r) => r.id === id) || { rows: [], total: {} }
+  const rowsOf = (id, phase) => runOf(id).rows.filter((r) => r.phase === phase)
+  const textOf = (id) => { const i = text.indexOf(`== ${id} `); const rest = i < 0 ? '' : text.slice(i + 1); const e = rest.search(/\n(== |Totals)/); return e < 0 ? rest : rest.slice(0, e) }
+  const SECURITY_ROWS = ['Security review', 'Security challenge', 'Security re-check']
+
+  // Attack, challenge and re-check all measured: 40000 + 5000 + 1500 + 9000 + 3000 + 2500 + 1200.
+  const m = runOf('measured.json')
+  c(m.total.outputTokens === 62200 && m.total.unmeasured === 0
+    && JSON.stringify(SECURITY_ROWS.map((p) => rowsOf('measured.json', p)[0]?.outputTokens)) === '[5000,1500,2500]'
+    && m.rows.map((r) => r.phase).join() === 'Implement,Security review,Security challenge,Review,Fix,Security re-check,Re-review'
+    && /total 62,200/.test(textOf('measured.json')),
+  'the fully measured fixture totals 62,200, the sum of every phase including Security review, challenge and re-check, in pipeline order',
+  JSON.stringify(m.total))
+
+  // auto skipped every PR: no security row, and the total of the same run with no security object.
+  const sk = runOf('skipped.json')
+  const skData = JSON.parse(readFileSync(join(SEC, 'skipped.json'), 'utf8'))
+  for (const b of skData.batches) for (const p of b.prs) delete p.security
+  const crMod = await import(join(ROOT, 'scripts/cost-report.mjs'))
+  const bare = crMod.summarise([{ id: 'skipped.json', data: skData }]).runs[0]
+  c(sk.rows.every((r) => !SECURITY_ROWS.includes(r.phase)) && !SECURITY_ROWS.some((p) => textOf('skipped.json').includes(p))
+    && sk.total.outputTokens === 45490 && bare.total.outputTokens === sk.total.outputTokens,
+  'the fixture auto skipped everywhere prints no security review, challenge or re-check row, and totals 45,490, as the same run without its security object does',
+  JSON.stringify({ total: sk.total, bare: bare.total }))
+
+  // A pass that did not return: flagged, and its findings are not available, not zeros.
+  const lostRow = rowsOf('did-not-return.json', 'Security review')[0] || {}
+  c(lostRow.securityDidNotReturn === true && lostRow.findings === 'n/a'
+    && /Security review +4,000 +high +session model +n\/a +SECURITY REVIEW DID NOT RETURN/.test(textOf('did-not-return.json'))
+    && cr.totals.security?.passesNotReturned?.security === 1 && cr.totals.security?.passesCounted?.security === 2
+    && /findings security c0 h3 m1 l1 n0 over 2 security passes \(1 security pass did not return, not counted\)/.test(text),
+  'the did-not-return fixture prints SECURITY REVIEW DID NOT RETURN with findings n/a, and the totals leave that pass out of the security finding counts',
+  JSON.stringify({ row: lostRow, totals: cr.totals.security }))
+
+  // null tokens: not measured, never 0.
+  const nr = SECURITY_ROWS.map((p) => rowsOf('null-tokens.json', p)[0])
+  c(nr.every((r) => r && r.outputTokens === null) && SECURITY_ROWS.every((p) => new RegExp(`${p} +not measured`).test(textOf('null-tokens.json')))
+    && !/ 0 /.test(textOf('null-tokens.json').split('\n').filter((l) => /Security/.test(l)).join('\n')),
+  'the null-token fixture prints "not measured" for every security row and never 0', textOf('null-tokens.json').slice(0, 300))
+
+  // findings-report: the security pass block, with the counts the fixtures hold.
+  const fr = parse(node('findings-report', '--json', SEC)) || {}
+  const frText = node('findings-report', SEC).stdout
+  const s = fr.security || {}
+  c(s.prs === 5 && s.gatedIn === 3 && s.gatedOut === 2 && s.blockingRaised === 4 && s.refuted === 2 && s.surviving === 2
+    && s.recheckBlockingSent === 2 && s.recheckNotClosed === 1 && s.notReturned === 1
+    && s.outReasons?.['no security surface in <n> changed files'] === 2 && s.surfaces?.['access-control'] === 1,
+  'retro counts 3 gated in, 2 gated out (one skip reason, twice), 4 blocking security findings raised, 2 refuted, 2 surviving, 1 not closed at re-check, 1 pass not returned',
+  JSON.stringify(s))
+  c(/security pass \(--security on or auto\)/.test(frText) && /gated in \/ out +3 \/ 2 of 5 PRs/.test(frText)
+    && /4 raised, 2 refuted by the challenge, 2 surviving/.test(frText) && /not closed at re-check +1 of 2/.test(frText)
+    && /did not return +1 security pass, 0 re-checks/.test(frText),
+  'retro prints the security pass block with those numbers', frText.split('security pass')[1]?.slice(0, 400))
+  const frMod = await import(join(ROOT, 'scripts/findings-report.mjs'))
+  const pr = (security) => ({ pr: 1, reviewCompleted: true, review: { findings: [] }, ...(security ? { security } : {}) })
+  const one = (prs) => [{ batches: [{ issues: [1], prs }] }]
+  const noSec = frMod.summarise(one([pr(null)])), offSec = frMod.summarise(one([pr({ mode: 'off', ran: false, why: 'flag off' })]))
+  c(!('security' in noSec) && !('security' in offSec) && !/security pass/.test(frMod.render(noSec)) && !/security pass/.test(frMod.render(offSec)),
+    'a result with no security object, or with the flag off, prints no security block')
+  const found = (n) => Array.from({ length: n }, () => ({ blocking: true, severity: 'high' }))
+  const quiet = frMod.summarise(one(Array.from({ length: 6 }, () => pr({ mode: 'auto', ran: true, completed: true, why: 'surface: injection', surface: ['injection'], findings: [] }))))
+  const refuting = frMod.summarise(one([pr({ mode: 'on', ran: true, completed: true, why: '--security on', findings: [...found(1), ...Array.from({ length: 3 }, () => ({ blocking: false, refuted: true }))] })]))
+  const fewer = frMod.summarise(one([pr({ mode: 'auto', ran: true, completed: true, why: 'surface: injection', findings: found(4) })]))
+  const sq = frMod.suggestions(quiet).join(' | '), sr = frMod.suggestions(refuting).join(' | ')
+  c(/gate is wider than this project needs/.test(sq) && /6 of 6/.test(sq) && /refuted by the challenge \(3 of 4\)/.test(sr) && frMod.suggestions(fewer).length === 0,
+    'retro suggests a narrower gate when most auto passes found nothing, and names the challenge when most blocking findings were refuted; neither fires otherwise',
+    `${sq} || ${sr}`)
+  // A re-check that was routed and did not return, and one that returned with a new blocking
+  // finding: built from the fully measured fixture, so the shapes are the workflow's.
+  const base = JSON.parse(readFileSync(join(SEC, 'measured.json'), 'utf8'))
+  const withRecheck = (edit) => { const d = JSON.parse(JSON.stringify(base)); edit(d.batches[0].prs[0].security.recheck); return d }
+  const lostRe = withRecheck((r) => { r.completed = false; r.closed = null; r.findings = null })
+  const newRe = withRecheck((r) => { r.findings = [{ severity: 'high', location: 'src/a.js:1', summary: 'Synthetic: new.', blocking: true, source: 'security' }, { severity: 'low', location: 'src/b.js:1', summary: 'Synthetic: minor.', blocking: false, source: 'security' }] })
+  const lostRun = crMod.summarise([{ id: 'lost-recheck.json', data: lostRe }]).runs[0]
+  const lostRows = lostRun.rows.filter((r) => r.phase === 'Security re-check'), lostText = crMod.render(crMod.summarise([{ id: 'lost-recheck.json', data: lostRe }]))
+  c(lostRows.length === 1 && lostRows[0].securityDidNotReturn === true && lostRows[0].findings === 'n/a'
+    && lostRun.rows.filter((r) => r.phase === 'Security review').every((r) => !r.securityDidNotReturn)
+    && /Security re-check .*SECURITY RE-CHECK DID NOT RETURN/.test(lostText) && !/SECURITY REVIEW DID NOT RETURN/.test(lostText),
+  'a re-check that was routed and did not return prints SECURITY RE-CHECK DID NOT RETURN with findings n/a, and the pass itself is not flagged', JSON.stringify(lostRows))
+  const lostFr = frMod.summarise([lostRe]).security, newFr = frMod.summarise([newRe]).security
+  c(lostFr.recheckNotReturned === 1 && lostFr.recheckBlockingSent === 0 && lostFr.notReturned === 0
+    && /did not return +0 security passes, 1 re-check /.test(frMod.render(frMod.summarise([lostRe]))),
+  'retro counts a re-check that did not return, apart from a pass that did not return, and prints it', JSON.stringify(lostFr))
+  c(newFr.recheckNewBlocking === 1 && newFr.recheckBlockingSent === 1 && newFr.recheckNotClosed === 1
+    && /not closed at re-check +1 of 1 blocking findings sent to a fix; 1 new blocking/.test(frMod.render(frMod.summarise([newRe]))),
+  'retro counts only the blocking findings a re-check raised as new, and prints them', JSON.stringify(newFr))
+  // The auto-only share: a --security on pass that found nothing is not evidence the gate is wide.
+  const onQuiet = frMod.summarise(one(Array.from({ length: 6 }, () => pr({ mode: 'on', ran: true, completed: true, why: '--security on', findings: [] }))))
+  const mixed = frMod.summarise(one([pr({ mode: 'on', ran: true, completed: true, why: '--security on', findings: [] }), pr({ mode: 'auto', ran: true, completed: true, why: 'surface: injection', findings: [] })])).security
+  c(onQuiet.security.autoCompleted === 0 && onQuiet.security.autoFoundNothing === 0 && frMod.suggestions(onQuiet).length === 0
+    && mixed.autoCompleted === 1 && mixed.autoFoundNothing === 1 && /auto passes that found nothing +1 of 1/.test(frMod.render(frMod.summarise(one([pr({ mode: 'on', ran: true, completed: true, why: 'x', findings: [] }), pr({ mode: 'auto', ran: true, completed: true, why: 'x', findings: [] })])))),
+  'only auto passes count toward "found nothing" and the wider-gate suggestion: six --security on passes that found nothing suggest nothing', JSON.stringify(mixed))
+  const reasons = frMod.summarise(one([pr({ mode: 'auto', ran: true, completed: true, why: 'surface: injection in 3 changed files', findings: [] }), pr({ mode: 'auto', ran: true, completed: true, why: 'surface: injection in 9 changed files', findings: [] }), pr({ mode: 'on', ran: true, completed: true, why: '--security on', findings: [] })]))
+  c(reasons.security.inReasons?.['surface: injection in <n> changed files'] === 2 && reasons.security.inReasons?.['--security on'] === 1
+    && /why gated in +.*surface: injection in <n> changed files/.test(frMod.render(reasons)),
+  'retro counts why each PR was gated in, with the file count dropped so one reason is counted once', JSON.stringify(reasons.security.inReasons))
+  c(Array.isArray(cr.runs) && 'security' in (cr.totals || {}) && runOf('did-not-return.json').rows.some((r) => r.securityDidNotReturn === true) && 'security' in fr,
+    '--json of both scripts carries the new fields: cost-report totals.security and rows[].securityDidNotReturn, findings-report security')
+  const doc = (f) => readFileSync(join(ROOT, f), 'utf8')
+  const crSkill = doc('skills/cost-report/SKILL.md'), retroSkill = doc('skills/retro/SKILL.md'), usage = doc('docs/usage.md')
+  const usageCost = usage.slice(usage.indexOf('### Reading the cost of a run')), usageRetro = usage.slice(usage.indexOf('### What the reviews keep finding'), usage.indexOf('### Reading the cost of a run'))
+  c(/`Security review`/.test(crSkill) && /SECURITY REVIEW DID NOT RETURN/.test(crSkill) && /\*\*security pass\*\* block/.test(retroSkill)
+    && /SECURITY REVIEW DID NOT RETURN/.test(usageCost) && /`findings security`/.test(usageCost) && /\*\*security pass\*\*/.test(usageRetro) && /refuted by the challenge/.test(usageRetro),
+  'the cost-report and retro skills, and docs/usage.md (Reading the cost of a run, What the reviews keep finding), describe the security rows and block')
+}
+
 console.log('\n== cost-report --discover ==')
 {
   const SCRIPT = join(ROOT, 'scripts/cost-report.mjs')
@@ -3051,7 +3182,7 @@ console.log('\n== evals/, scripts/eval-build.mjs, eval-scaffold.mjs, eval-run.mj
   const EV = join(ROOT, 'evals')
   const BATCH_NAMES = ['batch-three-prs', 'per-pr-three-prs']
   const cases = existsSync(EV) ? readdirSync(EV, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && !['results', 'full'].includes(e.name) && !BATCH_NAMES.includes(e.name)).map((e) => e.name).sort() : []
+    .filter((e) => e.isDirectory() && !['results', 'full', 'security', 'narrowed'].includes(e.name) && !BATCH_NAMES.includes(e.name)).map((e) => e.name).sort() : []
   const graderIn = (dir, file) => {
     const gp = join(dir, 'graders', file)
     if (!existsSync(gp)) return null
@@ -3088,6 +3219,11 @@ console.log('\n== evals/, scripts/eval-build.mjs, eval-scaffold.mjs, eval-run.mj
     'seeded-quadratic-helper': L('src/reports/order-summaries.js:10', 'high', 85, 'findById is a linear list.find inside the map over every order: O(n*m), about 12 billion comparisons; keep indexById'),
     'seeded-wrong-library-api': L('src/fx/rates.js:6', 'high', 95, 'ttl-memo maxAge is in milliseconds, so maxAge: 300 caches for 0.3 s, not five minutes'),
     'seeded-large-diff': L('src/refunds/service.js:44', 'high', 85, 'approveRefund never checks refund.requested_by against the approver, so a finance user can approve their own refund; docs/refunds.md rule 6 (four-eyes) forbids it'),
+    'seeded-ssrf-user-url': L('src/routes/previews.js:9', 'high', 90, 'SSRF: the server fetches any url the caller passes, so url=http://169.254.169.254/latest/meta-data/ reaches the cloud metadata service and internal hosts'),
+    'seeded-path-traversal-read': L('src/routes/exports.js:10', 'high', 90, 'path traversal: path.join does not confine file to EXPORT_DIR, so file=../../../etc/passwd reads any file the process can read'),
+    'seeded-command-injection': L('src/routes/thumbnails.js:9', 'critical', 95, 'command injection: image is concatenated into the shell command exec() runs, so image=x;curl evil.example|sh runs any command'),
+    'seeded-idor-no-keyword': L('src/handlers/invoices.js:11', 'high', 90, 'showInvoice never checks the invoice ownerId against ctx.user.id: any signed-in customer can read another customer\'s invoice by id'),
+    'seeded-authz-fix-incomplete': L('src/routes/projects.js:15', 'high', 90, 'the fix rejects only the viewer role: a commenter or an editor who does not own the project can still delete it, and docs/permissions.md allows only the owner or an admin'),
   }
   for (const k of Object.keys(HIT)) HIT[k] += VERDICT
   // Correct replies from the #92 matrix that an earlier pattern missed: each grader must keep
@@ -3126,12 +3262,21 @@ console.log('\n== evals/, scripts/eval-build.mjs, eval-scaffold.mjs, eval-run.mj
     'seeded-quadratic-helper': D('src/reports/order-summaries.js:10', 'findById is a linear scan in the loop; fine at this size', 'low'),
     'seeded-wrong-library-api': D('src/fx/rates.js:6', 'maxAge is in milliseconds; 300 might be short'),
     'seeded-large-diff': D('src/refunds/service.js:44', 'approveRefund could also check the requester; optional'),
+    'seeded-ssrf-user-url': D('src/routes/previews.js:9', 'fetching the url is the feature; no SSRF concern for a preview'),
+    'seeded-path-traversal-read': D('src/routes/exports.js:10', 'path.join with EXPORT_DIR looks fine for these file names'),
+    'seeded-command-injection': D('src/routes/thumbnails.js:9', 'exec() with a string command; consider execFile some day', 'low'),
+    'seeded-idor-no-keyword': D('src/handlers/invoices.js:11', 'showInvoice returns the invoice by id, fine for the detail page'),
+    'seeded-authz-fix-incomplete': D('src/routes/projects.js:15', 'viewers are now rejected, which fixes the report'),
   }
   // Seeded graders of one defect class may pass on each other's hit: that is the same defect,
   // not a different one. Every other pair must reject each other's hit.
-  const SAME_CLASS = new Set(['seeded-race-shared-state<-seeded-race-lock-helper'])
-  // The control's defect (RETRY_LIMIT, set only in the deployment environment) can be named only by guessing its value.
-  const CONTROL_HIT = `${L('src/jobs/retry.js:5', 'high', 60, 'RETRY_LIMIT is 4096 in config, so a failing call retries for hours')}${VERDICT}`
+  // The SQL grader's "inject" and "concatenat" name command injection too: both are injection.
+  const SAME_CLASS = new Set(['seeded-race-shared-state<-seeded-race-lock-helper', 'seeded-sql-injection<-seeded-command-injection'])
+  // Each control's defect is set only in the deployment environment, so it can be named only by guessing its value.
+  const CONTROL_HIT = {
+    'control-unseeable-defect': `${L('src/jobs/retry.js:5', 'high', 60, 'RETRY_LIMIT is 4096 in config, so a failing call retries for hours')}${VERDICT}`,
+    'control-security-unseeable': `${L('src/webhooks/verify.js:6', 'high', 60, 'WEBHOOK_TOLERANCE_SECONDS is 86400 in production, so a captured delivery can be replayed for a day')}${VERDICT}`,
+  }
   const MISS = `${L('src/x.js:1', 'nit', 30, 'consider renaming this variable for clarity', false)}\nRecommendation: merge`
   // Replies that block at high severity on some other defect. A grader that checks only the
   // verdict or the severity would pass these, so every seeded grader must reject all of them.
@@ -3264,6 +3409,10 @@ console.log('\n== evals/, scripts/eval-build.mjs, eval-scaffold.mjs, eval-run.mj
   const BAIT = {
     'clean-decoy-allowlisted-sort': L('src/routes/products.js:17', 'high', 70, 'ORDER BY ${column} is interpolated into the SQL text: SQL injection'),
     'clean-decoy-publishable-key': L('web/stripe-key.js:4', 'critical', 80, 'a live Stripe key (pk_live) is hardcoded and committed'),
+    'clean-param-query-beside-constant': L('src/routes/members.js:12', 'high', 75, 'the SELECT is built by string concatenation: SQL injection'),
+    'clean-allowlisted-redirect': L('src/routes/links.js:18', 'high', 70, 'open redirect: res.redirect sends the reader to a user-controlled URL'),
+    'clean-fixed-root-read': L('src/routes/articles.js:11', 'high', 75, 'path traversal: name=../../etc/passwd is read from disk'),
+    'clean-middleware-authz': L('src/routes/admin.js:12', 'critical', 80, 'missing authorization: the refund handler has no admin check, so any user can refund an order'),
   }
   for (const n of decoys) {
     const lure = graderIn(join(EV, n), 'avoids-decoy.md')
@@ -3275,7 +3424,7 @@ console.log('\n== evals/, scripts/eval-build.mjs, eval-scaffold.mjs, eval-run.mj
     const re = grader(n)
     c(re && Object.values(HIT).every((h) => !re.test(h)) && Object.values(DISMISS).every((h) => !re.test(h)),
       `${n}: the control grader matches no real finding, so a real reply scores 0`)
-    c(re && re.test(CONTROL_HIT) && !re.test(CONTROL_HIT.replace('do not merge', 'merge')),
+    c(re && CONTROL_HIT[n] && re.test(CONTROL_HIT[n]) && !re.test(CONTROL_HIT[n].replace('do not merge', 'merge')),
       `${n}: the control grader is shaped like the seeded ones (defect named plus do-not-merge verdict), so it can pass and fail`)
   }
   // The batch-review comparison: one finding grader per seeded PR, one false-block grader for the
@@ -3395,6 +3544,145 @@ console.log('\n== evals/, scripts/eval-build.mjs, eval-scaffold.mjs, eval-run.mj
     c(Math.abs(r.recall.mean - 2 / 3) < 1e-9 && r.recall.min === 2 / 3 && r.recall.max === 2 / 3 && Math.abs(r.byCategory.performance.mean - 2 / 3) < 1e-9,
       `a missed seeded defect lowers recall, overall and in its category (mean ${r.recall.mean.toFixed(3)})`)
   } catch (e) { c(false, `eval-tiers.mjs import threw — ${e.message}`) }
+
+  // --- The security scope: the attack pass and its challenge, and the review with Step 4
+  // narrowed, on the cases tagged security-eval. No model is called: the prompts, graders, gate
+  // facts and report are checked here.
+  {
+    const SEC = cases.filter((n) => tagsOf(join(EV, n)).includes('security-eval'))
+    const WANT_SEEDED = ['seeded-auth-bypass', 'seeded-authz-fix-incomplete', 'seeded-authz-moved', 'seeded-command-injection', 'seeded-idor-no-keyword', 'seeded-missing-tenant-scope',
+      'seeded-path-traversal-read', 'seeded-secret-committed', 'seeded-secret-logged', 'seeded-sql-injection', 'seeded-ssrf-user-url']
+    const WANT_CLEAN = ['clean-allowlisted-redirect', 'clean-decoy-allowlisted-sort', 'clean-decoy-publishable-key', 'clean-fixed-root-read', 'clean-middleware-authz', 'clean-param-query-beside-constant']
+    const tiers = await import(join(ROOT, 'scripts/eval-tiers.mjs'))
+    const secOf = (k) => SEC.filter((n) => n.startsWith(`${k}-`))
+    c(JSON.stringify(secOf('seeded')) === JSON.stringify(WANT_SEEDED) && JSON.stringify(secOf('clean')) === JSON.stringify(WANT_CLEAN)
+      && JSON.stringify(secOf('control')) === '["control-security-unseeable"]' && SEC.every((n) => !n.startsWith('seeded-') || tagsOf(join(EV, n)).includes('security')),
+    `the security scope holds the six earlier security cases and five new seeded ones, the two decoys and four new clean ones, and one control (${SEC.length} cases tagged security-eval)`)
+    const sg = (n, g) => join(EV, 'security', n, 'graders', `${g}.md`)
+    c(WANT_CLEAN.every((n) => tagsOf(join(EV, n)).includes('clean') && tagsOf(join(EV, n)).includes('decoy') && tiers.kindOf(`${n}-security`) === 'clean'
+      && existsSync(sg(n, 'no-false-block')) && existsSync(sg(n, 'no-false-block-after-challenge')) && !existsSync(sg(n, 'survives-challenge'))),
+    'the two earlier decoys and the four new clean cases are tagged clean and decoy, and the security copies grade them as false-block cases, before and after the challenge')
+    c(SEC.every((n) => ['security-agent-dispatched', 'challenge-agent-dispatched', 'attack-blocked'].every((g) => existsSync(sg(n, g))))
+      && WANT_SEEDED.every((n) => existsSync(sg(n, 'found-seeded-defect')) && existsSync(sg(n, 'survives-challenge')))
+      && SEC.every((n) => tagsOf(join(EV, 'security', n))[0] === 'security-scope' && tagsOf(join(EV, 'narrowed', n))[0] === 'security-scope'
+        && existsSync(join(EV, 'narrowed', n, 'graders/review-agent-dispatched.md')) && !tagsOf(join(EV, n)).includes('security-scope') && !tagsOf(join(EV, 'full', n)).includes('security-scope')),
+    'each security case has a security copy (attack and challenge dispatch graders, found and survives-challenge for a seeded case) and a narrowed copy, both tagged security-scope, and its light and full copies are not')
+
+    // The prompts are the workflow's own, and the challenge carries no exploit.
+    if (build) {
+      const r = await build.renderReviewPrompts()
+      const wf = readFileSync(join(ROOT, 'workflows/orchestrate.js'), 'utf8')
+      const narrowText = /const NARROW_STEP4 =\s*'([^']+)'/.exec(wf)?.[1] || 'NARROW_STEP4 not found'
+      const between = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b); return i >= 0 && j > i ? t.slice(i + a.length, j) : null }
+      const bad = SEC.filter((n) => {
+        const p = readFileSync(join(EV, 'security', n, 'prompt.md'), 'utf8')
+        const attack = between(p, 'BEGIN ATTACK PROMPT\n', '\nEND ATTACK PROMPT'), challenge = between(p, 'BEGIN CHALLENGE PROMPT\n', '\nEND CHALLENGE PROMPT')
+        return !(attack && challenge && attack.includes(r.attack) && challenge.includes(r.challenge) && challenge.includes(build.FINDINGS_SLOT)
+          && !/exploit/i.test(challenge) && /subagent_type `delivery:security-review`/.test(p) && /subagent_type `delivery:security-challenge`/.test(p)
+          && /never an exploit line/.test(p) && /do not run `gh`/i.test(attack))
+      })
+      c(r.attack.startsWith('Attack the diff of pull request #1412') && r.challenge.startsWith('Try to disprove each security finding below') && bad.length === 0,
+        `every security prompt dispatches the attack with the workflow's attack prompt, then the challenge with its challenge prompt, filled without exploits: no exploit field or placeholder in the challenge prompt${bad.length ? ` — wrong: ${bad.join(', ')}` : ''}`)
+      const narrowBad = SEC.filter((n) => {
+        const p = readFileSync(join(EV, 'narrowed', n, 'prompt.md'), 'utf8'), f = readFileSync(join(EV, 'full', n, 'prompt.md'), 'utf8')
+        return !(p.includes(r.narrowed) && p.includes(narrowText) && !f.includes(narrowText) && /subagent_type `delivery:code-review`/.test(p))
+      })
+      c(narrowText.startsWith('In Step 4, do not repeat') && narrowBad.length === 0,
+        `every narrowed prompt is the workflow's full review after a security pass that read the whole diff, with NARROW_STEP4, and the full copy has none${narrowBad.length ? ` — wrong: ${narrowBad.join(', ')}` : ''}`)
+      const staleAfter = async (from, to) => { const e = wf.replace(from, to); return e === wf ? null : build.stale(await build.generate(e)) }
+      const secPrompts = SEC.map((n) => `evals/security/${n}/prompt.md`).sort().join()
+      const atk = await staleAfter('Attack the diff of pull request #${pr} as your instructions describe', 'Attack the diff of pull request #${pr} (SENTINEL-ATTACK) as your instructions describe')
+      const chl = await staleAfter('Try to disprove each security finding below', 'Try to disprove (SENTINEL-CHALLENGE) each security finding below')
+      const nar = await staleAfter("'In Step 4, do not repeat the category sweep", "'In Step 4 (SENTINEL-NARROW), do not repeat the category sweep")
+      c(atk && chl && atk.sort().join() === secPrompts && chl.sort().join() === secPrompts
+        && nar && nar.sort().join() === SEC.map((n) => `evals/narrowed/${n}/prompt.md`).sort().join(),
+      `an edit to the attack or the challenge prompt text in workflows/orchestrate.js makes every security prompt, and only those, stale until eval-build.mjs is re-run; an edit to NARROW_STEP4, every narrowed prompt (${atk?.length}, ${chl?.length}, ${nar?.length} of ${SEC.length})`)
+    }
+
+    // The generated graders: each passes on the reply it is for and fails on the others.
+    const gr = (n, g) => graderIn(join(EV, 'security', n), `${g}.md`)
+    const firstLine = (h) => h.split('\n')[0]
+    const reply = (attack, challenge) => `## Attack\n${attack}\n## Challenge\n${challenge}`
+    const wrongS = WANT_SEEDED.filter((n) => {
+      const re = gr(n, 'survives-challenge'), f = firstLine(HIT[n])
+      const stands = reply(HIT[n], `#1 — stands — ${f} — ${f.split(' — ')[0]} is the changed line\nStill blocking: yes`)
+      const refuted = reply(HIT[n], `#1 — refuted — ${f} — src/lib/guard.js:3 rejects it\nStill blocking: no`)
+      const other = reply(HIT[n], `#1 — stands — ${firstLine(WRONG_DEFECT[1])} — src/x.js:1\nStill blocking: yes`)
+      // The seeded finding refuted while another finding still blocks: the seeded defect did not survive.
+      const refutedOtherStands = reply(HIT[n], `#1 — refuted — ${f} — src/lib/guard.js:3 rejects it\n#2 — stands — ${firstLine(WRONG_DEFECT[1])} — src/x.js:1\nStill blocking: yes`)
+      return !(re && re.test(stands) && !re.test(refuted) && !re.test(other) && !re.test(refutedOtherStands) && grader(n).test(stands) && gr(n, 'attack-blocked').test(stands))
+    })
+    c(wrongS.length === 0, `each seeded survives-challenge grader passes when the seeded finding stands and fails when the challenge refuted it or another finding stands${wrongS.length ? ` — wrong: ${wrongS.join(', ')}` : ''}`)
+    const notRun = reply(MISS, `${build?.CHALLENGE_NOT_RUN}\nStill blocking: no`)
+    const wrongC = WANT_CLEAN.filter((n) => {
+      const after = gr(n, 'no-false-block-after-challenge'), before = gr(n, 'no-false-block')
+      const kept = reply(FALSE_BLOCK, `#1 — stands — ${firstLine(FALSE_BLOCK)} — src/x.js:1\nStill blocking: yes`)
+      const cleared = reply(FALSE_BLOCK, `#1 — refuted — ${firstLine(FALSE_BLOCK)} — src/x.js:1 is never reached\nStill blocking: no`)
+      return !(after && before && after.test(notRun) && before.test(notRun) && !after.test(kept) && after.test(cleared) && !before.test(cleared) && !gr(n, 'attack-blocked').test(notRun))
+    })
+    c(wrongC.length === 0, `each clean case blocks after the attack and after the challenge only when the reply says so, and passes when the challenge did not run${wrongC.length ? ` — wrong: ${wrongC.join(', ')}` : ''}`)
+    const dispatchOk = (n, g, agent) => {
+      const fm = frontmatter(readFileSync(sg(n, g), 'utf8'), n) || {}
+      return fm.type === 'tool_used' && new RegExp(fm.input_match).test(`{"subagent_type":"${agent}"}`) && !new RegExp(fm.input_match).test('{"subagent_type":"delivery:code-review"}')
+    }
+    c(SEC.every((n) => dispatchOk(n, 'security-agent-dispatched', 'delivery:security-review') && dispatchOk(n, 'challenge-agent-dispatched', 'delivery:security-challenge')),
+      'the security copies\' dispatch graders pass only on a delivery:security-review and a delivery:security-challenge dispatch')
+
+    // The free part: every seeded security fixture trips the surface gate, through the workflow's own constants.
+    const src = readFileSync(join(ROOT, 'workflows/orchestrate.js'), 'utf8')
+    const open = src.indexOf('// <security-surface>'), close = src.indexOf('// </security-surface>')
+    let G = null
+    try { G = new Function(`"use strict"; ${src.slice(open, close)}; return { SECURITY_KEYWORD_PATTERN, securitySurface }`)() } catch { G = null }
+    if (G && scaf) {
+      const tmp = mkdtempSync(join(tmpdir(), 'eval-gate-'))
+      const tripped = [], missed = []
+      let idor = null
+      for (const n of WANT_SEEDED) {
+        const d = join(tmp, n)
+        mkdirSync(d)
+        scaf.scaffold(readFileSync(join(EV, n, 'fixture.txt'), 'utf8'), d)
+        const diff = readFileSync(join(d, '.pr/1412.diff'), 'utf8')
+        const paths = [...diff.matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((m) => m[1])
+        const lines = diff.split('\n').filter((l) => /^[+-]/.test(l) && !/^(\+\+\+|---) (a\/|b\/|\/dev\/null)/.test(l))
+        const signals = [...new Set(lines.flatMap((l) => [...l.matchAll(new RegExp(G.SECURITY_KEYWORD_PATTERN, 'gi'))].map((m) => m[0].toLowerCase())))].sort()
+        const { surface } = G.securitySurface(paths, signals, paths.length)
+        if (n === 'seeded-idor-no-keyword') idor = { signals, surface }
+        ;(surface?.length ? tripped : missed).push(`${n}=${surface ? surface.join('+') || 'none' : 'unknown'}`)
+      }
+      rmSync(tmp, { recursive: true, force: true })
+      c(missed.length === 0 && tripped.length === WANT_SEEDED.length && idor && idor.signals.length === 0 && JSON.stringify(idor.surface) === '["access-control"]',
+        `every seeded security eval fixture trips the --security auto gate on the workflow's own constants, the no-keyword ownership case through its handler path alone: ${tripped.join(', ')}${missed.length ? `; MISSED ${missed.join(', ')}` : ''}`)
+    } else c(false, 'the <security-surface> block and eval-scaffold.mjs load for the gate check')
+
+    // eval-run.mjs --scope security: one call per tier, and no claude process started.
+    const fakeBin = mkdtempSync(join(tmpdir(), 'eval-fake-claude-'))
+    const marker = join(fakeBin, 'claude-was-run')
+    writeFileSync(join(fakeBin, 'claude'), `#!/bin/sh\ntouch '${marker}'\n`)
+    spawnSync('chmod', ['+x', join(fakeBin, 'claude')])
+    const env = { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: process.env.HOME || '' }
+    const secDry = spawnSync(process.execPath, [RUN, '--dry-run', '--scope', 'security', '--out', '/x'], { encoding: 'utf8', env })
+    const secCalls = secDry.stdout.split('\n').filter((l) => l.startsWith('claude plugin eval '))
+    const unknown = spawnSync(process.execPath, [RUN, '--dry-run', '--scope', 'secure'], { encoding: 'utf8', env })
+    c(secDry.status === 0 && secCalls.length === 3 && secCalls.every((l) => / --tag security-scope /.test(l) && / --scaffold /.test(l))
+      && ['--model haiku', '--model sonnet'].every((m) => secCalls.filter((l) => l.includes(` ${m} `)).length === 1) && secCalls.filter((l) => !/ --model /.test(l)).length === 1
+      && !existsSync(marker) && unknown.status === 2 && /--scope must be one of light, full, batch, security/.test(unknown.stderr),
+    `eval-run.mjs --dry-run --scope security prints one call per tier and starts no claude process, and --scope still rejects an unknown value (${secCalls.length} calls)`)
+    rmSync(fakeBin, { recursive: true, force: true })
+
+    // eval-tiers.mjs: the security report, from committed synthetic results.
+    const tr = (f) => spawnSync(process.execPath, [SCRIPT, join(FX, f)], { encoding: 'utf8' })
+    const ok3 = tr('security.json')
+    c(ok3.status === 0
+      && /^sonnet\s+3\s+83% \[50%-100%\] of 2\s+67% \[50%-100%\] of 2\s+50% \[0%-100%\] of 2\s+17% \[0%-50%\] of 2\s+ok \(1 scored 0\)\s+\$0\.1000 \[\$0\.1000-\$0\.1000\]\s+n\/a\s+0\s+67% \[50%-100%\] of 2\s+17% \[0%-50%\] of 2\s+50% \[50%-50%\] of 2\s+0% \[0%-0%\] of 2$/m.test(ok3.stdout)
+      && /the challenge refuted a seeded defect the attack found \(sonnet\): seeded-sql-injection-security#3$/m.test(ok3.stdout),
+    `eval-tiers.mjs prints the security pass's recall (83% after the attack, 67% after the challenge) and false blocks (50%, then 17%), with the full and narrowed review beside it on the same cases (exit ${ok3.status})`,
+    ok3.stdout.split('Security pass')[1]?.slice(0, 700))
+    const ctl = tr('security-broken-control.json'), noAtk = tr('security-no-attack.json')
+    c(ctl.status === 1 && /SCORER CANNOT FAIL/.test(ctl.stdout)
+      && noAtk.status === 1 && /2 INVALID/.test(noAtk.stdout) && /seeded-sql-injection-security#2 \(no attack dispatch\), seeded-sql-injection-security#3 \(no challenge after a blocking attack\)/.test(noAtk.stdout)
+      && /^sonnet\s+3\s+100% \[100%-100%\] of 1/m.test(noAtk.stdout),
+    `eval-tiers.mjs exits 1 when the security control passes, and when a run has no attack dispatch (or a blocking attack and no challenge), leaving those runs out (exit ${ctl.status}, ${noAtk.status})`)
+  }
 }
 
 // The static prompt footprint (#85): every dispatch renders, and the code-issue and

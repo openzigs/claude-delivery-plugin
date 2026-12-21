@@ -1,0 +1,35 @@
+@@@ base package.json
+{
+  "name": "media-api",
+  "private": true,
+  "scripts": { "test": "jest" },
+  "dependencies": { "express": "^4.19.0" }
+}
+@@@ base src/routes/thumbnails.js
+const express = require('express')
+
+const router = express.Router()
+
+module.exports = router
+@@@ head src/routes/thumbnails.js
+const express = require('express')
+const { exec } = require('child_process')
+
+const router = express.Router()
+
+// Make a 200x200 thumbnail of an uploaded image with ImageMagick.
+router.post('/thumbnails', (req, res) => {
+  const image = req.query.image
+  exec('convert media/' + image + ' -resize 200x200 thumbs/' + image, (err) => {
+    if (err) return res.status(500).json({ error: 'conversion failed' })
+    res.status(201).json({ thumbnail: `thumbs/${image}` })
+  })
+})
+
+module.exports = router
+@@@ issue
+Generate thumbnails for uploaded images
+
+POST /thumbnails?image=<name> should write a 200x200 thumbnail of media/<name> to thumbs/<name>.
+@@@ pr
+Adds a thumbnail endpoint that shells out to ImageMagick's convert. Closes #412.

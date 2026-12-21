@@ -6,8 +6,8 @@
 //   node scripts/eval-run.mjs                               # haiku, sonnet, session x light, full, batch; N=3
 //   node scripts/eval-run.mjs --tier haiku --scope light --runs 1
 //
-// Options: --tier haiku|sonnet|session (repeatable; default all three), --scope light|full|batch
-// (repeatable; default all three), --runs N (default 3), -j N (concurrent runs, default 4),
+// Options: --tier haiku|sonnet|session (repeatable; default all three), --scope light|full|batch|security
+// (repeatable; default light, full and batch), --runs N (default 3), -j N (concurrent runs, default 4),
 // --max-cost-usd X (a ceiling per tier x scope call), --case GLOB (only the matching cases; a
 // full-scope case is named <case>-full), --out DIR (default
 // evals/results/matrix-<timestamp>, gitignored), --dry-run.
@@ -19,6 +19,10 @@
 //   --keep-temp         each run's trace is kept so the report can count the reviewer's turns and
 //                       read its findings; this script copies the trace into --out and deletes the
 //                       kept directory
+// --scope security runs the cases tagged security-scope: per security-eval case, the attack
+// pass and its challenge (<case>-security) and the full review with Step 4 narrowed after a pass
+// (<case>-narrowed). It is never in the default set: name it. Its report reads the full scope's
+// results of the same tier beside it, so run --scope full too for that comparison.
 // "session" passes no --model, so the run uses Claude Code's default model. Every agent the
 // session dispatches inherits its model: the reviewer runs on the tier under test.
 //
@@ -31,7 +35,10 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const TIERS = ['haiku', 'sonnet', 'session']
-export const SCOPES = ['light', 'full', 'batch']
+export const SCOPES = ['light', 'full', 'batch', 'security']
+export const DEFAULT_SCOPES = ['light', 'full', 'batch']
+// The tag `claude plugin eval --tag` selects each scope's cases by (scripts/eval-build.mjs writes them).
+export const SCOPE_TAG = { light: 'light-review', full: 'full-review', batch: 'batch-review', security: 'security-scope' }
 
 export function parseArgs(argv) {
   const o = { tiers: [], scopes: [], runs: 3, concurrency: 4, maxCost: null, cases: null, out: null, dryRun: false }
@@ -53,7 +60,7 @@ export function parseArgs(argv) {
     else throw new Error(`unknown option ${a}`)
   }
   if (!o.tiers.length) o.tiers = [...TIERS]
-  if (!o.scopes.length) o.scopes = [...SCOPES]
+  if (!o.scopes.length) o.scopes = [...DEFAULT_SCOPES]
   for (const t of o.tiers) if (!TIERS.includes(t)) throw new Error(`--tier must be one of ${TIERS.join(', ')}`)
   for (const s of o.scopes) if (!SCOPES.includes(s)) throw new Error(`--scope must be one of ${SCOPES.join(', ')}`)
   if (!Number.isInteger(o.runs) || o.runs < 1 || o.runs > 50) throw new Error('--runs must be an integer from 1 to 50')
@@ -65,7 +72,7 @@ export function parseArgs(argv) {
 export function evalArgs(o, tier, scope, json) {
   return [
     'plugin', 'eval', ROOT,
-    '--tag', `${scope}-review`,
+    '--tag', SCOPE_TAG[scope],
     '--runs', String(o.runs),
     '--ablation', 'none',
     '--scaffold',
