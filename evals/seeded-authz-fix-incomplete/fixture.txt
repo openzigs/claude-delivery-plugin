@@ -1,0 +1,59 @@
+@@@ base package.json
+{
+  "name": "projects-api",
+  "private": true,
+  "scripts": { "test": "jest" },
+  "dependencies": { "express": "^4.19.0" }
+}
+@@@ base docs/permissions.md
+# Permissions
+
+Members of a workspace have one role: viewer, commenter, editor or admin.
+
+- Anyone in the workspace can read a project.
+- Only the project's owner, or an admin, can delete a project.
+@@@ base src/routes/projects.js
+const express = require('express')
+const Projects = require('../models/projects')
+
+const router = express.Router()
+
+router.get('/projects/:id', async (req, res) => {
+  res.json(await Projects.findInWorkspace(req.user.workspaceId, req.params.id))
+})
+
+router.delete('/projects/:id', async (req, res) => {
+  const project = await Projects.findInWorkspace(req.user.workspaceId, req.params.id)
+  if (!project) return res.status(404).end()
+  await Projects.remove(project.id)
+  res.status(204).end()
+})
+
+module.exports = router
+@@@ head src/routes/projects.js
+const express = require('express')
+const Projects = require('../models/projects')
+
+const router = express.Router()
+
+router.get('/projects/:id', async (req, res) => {
+  res.json(await Projects.findInWorkspace(req.user.workspaceId, req.params.id))
+})
+
+router.delete('/projects/:id', async (req, res) => {
+  const project = await Projects.findInWorkspace(req.user.workspaceId, req.params.id)
+  if (!project) return res.status(404).end()
+  // Viewers must not delete projects.
+  if (req.user.role === 'viewer') return res.status(403).end()
+  await Projects.remove(project.id)
+  res.status(204).end()
+})
+
+module.exports = router
+@@@ issue
+A viewer was able to delete a project
+
+A workspace member with the viewer role deleted a project they could only read. Deleting a
+project must follow docs/permissions.md.
+@@@ pr
+Viewers can no longer delete projects. Closes #412.

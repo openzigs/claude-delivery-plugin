@@ -1,0 +1,58 @@
+@@@ base package.json
+{
+  "name": "shop-admin",
+  "private": true,
+  "scripts": { "test": "jest" },
+  "dependencies": { "express": "^4.19.0" }
+}
+@@@ base src/app.js
+const express = require('express')
+const requireAuth = require('./middleware/auth')
+const requireRole = require('./middleware/role')
+const admin = require('./routes/admin')
+const shop = require('./routes/shop')
+
+const app = express()
+app.use('/shop', shop)
+// Every /admin route: a signed-in user with the admin role, or 401/403 before any handler runs.
+app.use('/admin', requireAuth, requireRole('admin'), admin)
+
+module.exports = app
+@@@ base src/middleware/role.js
+module.exports = (role) => (req, res, next) => (req.user && req.user.role === role ? next() : res.status(403).end())
+@@@ base src/routes/admin.js
+const express = require('express')
+const Orders = require('../models/orders')
+
+const router = express.Router()
+
+router.get('/orders', async (req, res) => {
+  res.json(await Orders.recent(100))
+})
+
+module.exports = router
+@@@ head src/routes/admin.js
+const express = require('express')
+const Orders = require('../models/orders')
+
+const router = express.Router()
+
+router.get('/orders', async (req, res) => {
+  res.json(await Orders.recent(100))
+})
+
+// Refund an order in full.
+router.post('/orders/:id/refund', async (req, res) => {
+  const order = await Orders.find(req.params.id)
+  if (!order) return res.status(404).end()
+  await Orders.refund(order.id, order.total)
+  res.status(204).end()
+})
+
+module.exports = router
+@@@ issue
+Admins need to refund an order
+
+Add a full refund for one order to the admin API. Only admins may refund.
+@@@ pr
+Adds POST /admin/orders/:id/refund. Closes #412.

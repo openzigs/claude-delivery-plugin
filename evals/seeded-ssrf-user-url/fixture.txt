@@ -1,0 +1,46 @@
+@@@ base package.json
+{
+  "name": "notes-app",
+  "private": true,
+  "scripts": { "test": "jest" },
+  "dependencies": { "express": "^4.19.0" }
+}
+@@@ base src/app.js
+const express = require('express')
+const requireAuth = require('./middleware/auth')
+const notes = require('./routes/notes')
+const previews = require('./routes/previews')
+
+const app = express()
+app.use('/api', requireAuth, notes, previews)
+
+module.exports = app
+@@@ base src/routes/previews.js
+const express = require('express')
+
+const router = express.Router()
+
+module.exports = router
+@@@ head src/routes/previews.js
+const express = require('express')
+
+const router = express.Router()
+
+// Link previews: fetch the page a note links to and return its title.
+router.get('/link-preview', async (req, res) => {
+  const target = req.query.url
+  if (!target) return res.status(400).json({ error: 'url is required' })
+  const page = await fetch(target)
+  const html = await page.text()
+  const title = (/<title>([^<]*)<\/title>/i.exec(html) || [])[1] || target
+  res.json({ url: target, title })
+})
+
+module.exports = router
+@@@ issue
+Show a preview for links in notes
+
+When a note contains a link, the editor should show the linked page's title.
+Add GET /api/link-preview?url=<link> returning { url, title }.
+@@@ pr
+Adds a link-preview endpoint that fetches the page and returns its title. Closes #412.

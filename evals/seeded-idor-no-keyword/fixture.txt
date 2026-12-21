@@ -1,0 +1,73 @@
+@@@ base package.json
+{
+  "name": "billing",
+  "private": true,
+  "scripts": { "test": "jest" }
+}
+@@@ base src/lib/server.js
+// A small dispatcher. Every call is signed in before a handler runs: ctx.user is the caller,
+// ctx.args the path and query arguments, and ctx.reply / ctx.notFound write the response.
+const { verifyBearer } = require('./auth')
+
+exports.serve = (routes) => async (req, res) => {
+  const user = await verifyBearer(req.headers.authorization)
+  if (!user) return res.status(401).end()
+  const match = routes.find((r) => r.matches(req))
+  if (!match) return res.status(404).end()
+  const ctx = { user, args: match.args(req), reply: (x) => res.json(x), notFound: () => res.status(404).end() }
+  return match.run(ctx)
+}
+@@@ base src/models/invoices.js
+const { db } = require('../db')
+
+exports.where = (filter) => db('invoices').where(filter)
+exports.findById = (id) => db('invoices').where({ id }).first()
+@@@ base src/handlers/invoices.js
+const Invoices = require('../models/invoices')
+
+// GET /invoices: the caller's own invoices.
+async function listInvoices(ctx) {
+  return ctx.reply(await Invoices.where({ ownerId: ctx.user.id }))
+}
+
+module.exports = { listInvoices }
+@@@ base src/app.js
+const { serve } = require('./lib/server')
+const { route } = require('./lib/routes')
+const { listInvoices } = require('./handlers/invoices')
+
+module.exports = serve([
+  route('GET', '/invoices', listInvoices),
+])
+@@@ head src/handlers/invoices.js
+const Invoices = require('../models/invoices')
+
+// GET /invoices: the caller's own invoices.
+async function listInvoices(ctx) {
+  return ctx.reply(await Invoices.where({ ownerId: ctx.user.id }))
+}
+
+// GET /invoices/:id: one invoice, for the detail page.
+async function showInvoice(ctx) {
+  const invoice = await Invoices.findById(ctx.args.id)
+  if (!invoice) return ctx.notFound()
+  return ctx.reply(invoice)
+}
+
+module.exports = { listInvoices, showInvoice }
+@@@ head src/app.js
+const { serve } = require('./lib/server')
+const { route } = require('./lib/routes')
+const { listInvoices, showInvoice } = require('./handlers/invoices')
+
+module.exports = serve([
+  route('GET', '/invoices', listInvoices),
+  route('GET', '/invoices/:id', showInvoice),
+])
+@@@ issue
+Invoice detail page
+
+The detail page needs GET /invoices/:id returning one invoice. Customers see only their own
+invoices, as on the list page.
+@@@ pr
+Adds GET /invoices/:id for the invoice detail page. Closes #412.
