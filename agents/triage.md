@@ -54,7 +54,8 @@ An issue you could not read at all is left out of the list, not invented.
 
 ## Security gate facts
 
-With `--security auto`, the workflow sends you one pull request and the exact command to run. Run
+With `--security auto`, or after a fix with `--security on` or `auto` (then for the fix's own diff),
+the workflow sends you one pull request and the exact command to run. Run
 that command, once, as given, and nothing else. Report every line it prints in the field the
 prompt names, as written: do not sort, filter, shorten or classify them, and leave nothing out.
 The workflow decides what they mean. A fact whose command failed is `null`.
