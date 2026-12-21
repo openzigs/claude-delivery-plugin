@@ -2253,6 +2253,18 @@ for (const file of workflowFiles) {
     r = await run({ argv: '412 --security on', review: stub(ans([S2]), { verdicts: [] }, { ...CLEAN_REVIEW, findings: [{ severity: 'high', location: 'src/b.js:4', summary: 'REVIEW-OWN-BLOCKER', blocking: true, confidence: 90 }] }) })
     check(pr0(r).review.findings.length === 1 && pr0(r).blockingFindings === true && (r.dispatches.find((d) => d.label === 'fix:412')?.prompt || '').includes('REVIEW-OWN-BLOCKER'),
       'a blocking review finding at a non-blocking security finding\'s location is kept')
+    // A security finding that is not counted absorbs nothing: the review's finding at its location stays.
+    const sameAt = (loc, f, extra = {}) => ({ ...CLEAN_REVIEW, blocking: true, findings: [f, { severity: 'high', location: 'src/y.js:1', summary: 'OTHER-BLOCKER', blocking: true, confidence: 90 }], ...extra })
+    const fxOf = (x) => x.dispatches.find((d) => d.label === 'fix:412')?.prompt || ''
+    r = await run({ argv: '412 --security on', review: stub(ans([S1]), { verdicts: [{ index: 1, verdict: 'refuted', evidence: 'src/a.js:10 binds q as a parameter' }] }, sameAt('', { severity: 'high', location: 'src/a.js:10', summary: 'REVIEW-NONBLOCKING-HIGH', blocking: false, confidence: 90 })) })
+    check(pr0(r).review.findings.some((f) => f.summary === 'REVIEW-NONBLOCKING-HIGH') && fxOf(r).includes('REVIEW-NONBLOCKING-HIGH'),
+      'a review finding at the location of a refuted security finding is kept, and reaches the fix', JSON.stringify(pr0(r).review.findings))
+    r = await run({ argv: '412 --security on', review: stub(ans([{ ...S2, blocking: false, severity: 'low', confidence: 20 }]), { verdicts: [] }, sameAt('', { severity: 'medium', location: 'src/b.js:4', summary: 'REVIEW-MEDIUM-90', blocking: false, confidence: 90 })) })
+    check(pr0(r).review.findings.some((f) => f.summary === 'REVIEW-MEDIUM-90') && fxOf(r).includes('REVIEW-MEDIUM-90'),
+      'a review finding at the location of a low-confidence security finding is kept, and reaches the fix', JSON.stringify(pr0(r).review.findings))
+    r = await run({ argv: '412 --security on', review: stub(ans([{ ...S2, blocking: true, severity: 'low' }]), { verdicts: [] }, { ...CLEAN_REVIEW, blocking: true, findings: [{ severity: 'high', location: 'src/b.js:4', summary: 'REVIEW-OWNER-BLOCKER', blocking: true, confidence: 90, resolvableBy: 'owner' }] }) })
+    check(pr0(r).review.findings.length === 1 && pr0(r).findingCounts.review.high === 1 && JSON.stringify(pr0(r).awaiting) === '["owner"]',
+      'an owner-resolvable blocking review finding at a blocking low security finding is kept and still awaits the owner', JSON.stringify({ review: pr0(r).review.findings, counts: pr0(r).findingCounts, awaiting: pr0(r).awaiting }))
     // A light review with a security pass keeps its escalation sentence.
     r = await run({ argv: '412 --security on', review: stub(ans([S1])), facts: { 412: SMALL_ISSUE } })
     p = rvOf(r)

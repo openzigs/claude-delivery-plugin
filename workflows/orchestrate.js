@@ -1184,13 +1184,19 @@ async function reviewOne(it, lane, implementModel, implementedAt, iso, rules, ba
     if (n) log(`#${tag}: ${n} non-blocking finding(s) below confidence ${CONFIDENCE_THRESHOLD} suppressed.`)
   }
   // The review publishes the security findings and is told not to return them. One it returns anyway
-  // at a security finding's location is that finding, and is not counted twice -- unless the review
-  // blocks on it and the security record does not, which keeps the review's blocker.
+  // at the location of a security finding that will be counted is that finding, and is not counted
+  // twice. A security finding that will not be counted (refuted, or below the confidence floor)
+  // absorbs nothing, and the review's finding stays unless it is no more severe, no more blocking
+  // and one the author can clear: a blocker the security record rates lower or cannot clear is kept.
   if (reviewed && security.completed && security.findings.length) {
-    const at = new Map(security.findings.map((f) => [String(f.location ?? '').trim(), f]).filter(([l]) => l && l !== 'general'))
+    const counted = security.findings.filter((f) => !f.refuted && !lowConfidence(f))
+    const at = new Map(counted.map((f) => [String(f.location ?? '').trim(), f]).filter(([l]) => l && l !== 'general'))
+    const rank = (f) => SEVERITIES.indexOf(f?.severity)
     const own = reviewed.findings.filter((f) => {
       const same = at.get(String(f?.location ?? '').trim())
-      return !same || (f?.blocking && !same.blocking)
+      if (!same) return true
+      const worse = rank(f) !== -1 && rank(same) !== -1 && rank(f) < rank(same)
+      return worse || (f?.blocking && (!same.blocking || !authorCanFix(f)))
     })
     if (own.length < reviewed.findings.length) {
       log(`#${tag}: ${reviewed.findings.length - own.length} review finding(s) repeat a security finding's location — counted once, as the security pass's.`)
