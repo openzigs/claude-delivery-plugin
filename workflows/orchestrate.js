@@ -258,6 +258,10 @@ const SECURITY_TEXT_RULE =
 const NARROW_STEP4 =
   'In Step 4, do not repeat the category sweep: report only a security problem you notice while ' +
   'doing the other steps. The checks on protected or ignored paths still apply.'
+// The workflow counts these as blocking whatever the re-review says; the published review must agree.
+const RECHECK_BLOCKS =
+  'A finding listed below as `NOT closed` or `blocking` still blocks this PR: while any is listed, your ' +
+  'recommendation is do not merge, and your review body says which ones.'
 const securityStatus = (f) => (typeof f.closed === 'boolean' ? `${f.closed ? 'closed' : 'NOT closed'}: ${oneLine(f.closure)}`
   : f.refuted ? `refuted: ${oneLine(f.refutation)}` : f.blocking ? 'blocking' : 'non-blocking')
 // `recheckBase` set: the note is the security re-check's, for the re-review, and lists each finding
@@ -271,7 +275,7 @@ const securityNote = (s, recheckBase = null) => {
       ? `A separate security re-check read the fix's own diff (\`git diff ${recheckBase}..HEAD\`) after the fix (coverage: ${oneLine(s.coverage)}). ` +
         'Do not re-verify the security findings it covered. Publish its results in your review body under a ' +
         '`### Security pass` heading, attributed to the security re-check, and do not return them in your own ' +
-        'structured findings: the workflow merges them itself.'
+        'structured findings: the workflow merges them itself. ' + RECHECK_BLOCKS
       : `A separate security pass attacked this PR's diff before this review (coverage: ${oneLine(s.coverage)}). ` +
         'Publish its findings in your review body under a `### Security pass` heading, attributed to the ' +
         'security pass, without re-verifying them, and do not return them in your own structured findings: ' +

@@ -2316,6 +2316,14 @@ for (const file of workflowFiles) {
     r = await run({ argv: '412 --security on', review: stub(), gate: null })
     check(rcOf(r).length === 1 && /unknown/.test(pr0(r).security.recheck.why) && r.logs.some((l) => /#412: the fix's security gate did not return/.test(l)),
       'a fix gate that returns nothing leaves the surface unknown, so the re-check runs', pr0(r).security.recheck?.why)
+    // 3b. The re-review is told that an unclosed or new blocking finding still blocks, as the workflow counts it.
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), rev: CLEAN_REVIEW, recheck: rc([NEW], [{ index: 1, closed: false, evidence: 'src/a.js:10 still concatenates' }]) }) })
+    check(/`NOT closed` or `blocking` still blocks this PR: while any is listed, your recommendation is do not merge/.test(rrOf(r)) && pr0(r).stillBlocking === true,
+      'after a re-check, the re-review is told a NOT closed or blocking finding still blocks, and stillBlocking is true', rrOf(r).slice(0, 600))
+    // 3c. The first pass's headSha came from an agent that read the diff: anything but a commit id is dropped.
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF], 'abc1234; touch /tmp/pwned'), rev: CLEAN_REVIEW }) })
+    check(rcOf(r).length === 0 && /no base commit/.test(pr0(r).security.recheck.why) && !JSON.stringify(r.dispatches).includes('pwned') && pr0(r).security.headSha === undefined,
+      'a first-pass headSha that is not a commit id is dropped: it reaches no prompt, and with no other base the re-check does not run', JSON.stringify(pr0(r).security.recheck))
     // 4. The base is the reviewed commit, and the scope is the fix's diff only.
     r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), rev: { ...CLEAN_REVIEW, headSha: 'def5678' } }) })
     let rp = rcOf(r)[0]?.prompt || ''
