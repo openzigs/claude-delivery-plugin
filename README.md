@@ -164,6 +164,7 @@ command on the same line.
 /delivery:orchestrate 412 413 --triage        read each issue's story points first, so size routing needs no hint; unmeasured
 /delivery:orchestrate 412 413 --per-issue     a fresh implementer per issue instead of one for the batch; unmeasured
 /delivery:orchestrate 412 --e2e               Playwright specs for a UI-labelled PR, before its review
+/delivery:orchestrate 412 --security on       an attack pass on each PR's diff before its review; opt-in (default off), unmeasured
 /delivery:orchestrate make the audit filter honour a date range
                                               a description: the implementer files the issue first
 ```
@@ -221,6 +222,13 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
 - **`--e2e`** dispatches `delivery:e2e-test` for each PR whose issue carries a UI label (`ui`,
   `ux`, `frontend`, `client`, `web` or `design` as a whole word), before the review, so the specs
   are reviewed with the change. A PR that gained specs takes the full review.
+- **`--security on`** (opt-in, default off) dispatches `delivery:security-review` for each PR
+  before its review, and before a `--batch-review` batch review. It attacks the diff and reports
+  only what the diff introduces, each finding with an exploit. Its findings join the review's,
+  so a blocking security finding alone starts a fix, and the fix agent sees the exploit. A pass
+  that returns nothing is logged as *NOT security-reviewed* and the review still runs.
+  `--security off` is the same as no flag. **Unmeasured**: it adds an agent per PR, and no eval
+  has yet shown what it finds that the review's own security step misses.
 
 **Model and effort per phase:**
 
@@ -232,6 +240,7 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
 | Re-review | Sonnet; escalated to the session model at full scope if the first review was light and still blocked, or if the fix is over 5 files / 150 lines | `medium`, or `high` when escalated |
 | Triage (`--triage`, `--epic`) | Haiku | `low` |
 | E2E tests (`--e2e`) | The batch's implement model | The batch's implement effort |
+| Security review (`--security on`) | The session model | `high` |
 
 **Batches.** Space-separated issues are one batch for one implementer — use it for related
 issues that touch the same code. Each issue still gets its own branch and PR, and its own
@@ -445,7 +454,9 @@ optional one-line `CLAUDE.md` pointer are in [`docs/long-sessions.md`](docs/long
 
 ## What a result contains
 
-`/delivery:orchestrate` returns `{ batches, reviewCompleted, merged: false, awaitingOwner, triage, suggestedProjectNotes, note }`.
+`/delivery:orchestrate` returns `{ batches, reviewCompleted, securityCompleted, merged: false, awaitingOwner, triage, suggestedProjectNotes, note }`.
+`securityCompleted` is `true` when every `--security` pass returned, `false` when one did not, and
+`null` when none ran.
 `awaitingOwner` lists the PRs blocked only on a person or on time, for which no fix ran; `triage`
 holds what `--triage` or `--epic` read, and is `null` without them.
 `suggestedProjectNotes` lists the reviews' durable findings, deduplicated across the run — lessons
@@ -458,8 +469,9 @@ entry records:
 |---|---|
 | `models` | The model of each phase that ran (`session model` when inherited) |
 | `effort` | The effort passed to each phase that ran (`high` or `medium`; runs from before 0.8.0 show `inherit`) |
-| `outputTokens` | Output tokens of `review`, and of `fix` / `rereview` when they ran; `null` when the runtime gave no budget |
-| `findingCounts` | `{ review, rereview }`, each a count per severity: `critical`, `high`, `medium`, `low`, `nit` |
+| `outputTokens` | Output tokens of `review`, and of `security` / `fix` / `rereview` when they ran; `null` when the runtime gave no budget |
+| `findingCounts` | `{ review, rereview }`, each a count per severity: `critical`, `high`, `medium`, `low`, `nit`; plus `security` when that pass ran (`null` if it did not return) |
+| `security` | `{ mode, ran, why, completed, coverage, findings }` of the `--security` pass; `completed: false` means the PR has not been security-reviewed |
 | `suppressedFindings` | Non-blocking findings dropped for a confidence below 50; blocking findings are never dropped |
 | `stillBlocking` | After a re-review: `true` if blocking findings remain, `false` if not; `null` when no re-review ran |
 | `awaiting` | Who else must act on a blocker: `owner`, `wait`, both, or `[]` |
@@ -569,6 +581,9 @@ its own.
 - **On the web:** `delivery:research`, `delivery:code-planner`, the implementer and
   `delivery:e2e-test` may use `WebFetch` (all but `delivery:e2e-test` also `WebSearch`), and the
   Tavily and Context7 MCP servers if you have them (below).
+- **Security pass (`--security on` only):** `delivery:security-review` reads each PR's diff and
+  the code around it with your `gh` login, and writes nothing: no review, comment or file. It
+  never runs the project's code.
 - **In a browser:** `delivery:e2e-test` and `delivery:ui-vision` drive a browser through the
   Playwright MCP server, against the app you point them at.
 - **On your machine:** the bundled scripts (`scripts/*.mjs`) are plain Node with no dependencies.
@@ -642,6 +657,17 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.12.0
+
+- **`/delivery:orchestrate --security on|off`** (opt-in, default off, unmeasured). With `on`, each
+  PR gets one attack pass from `delivery:security-review` before its review, in per-PR, `--pr`
+  and `--batch-review` runs alike. Its findings, each with an exploit, join the review's in the
+  fix loop under the same blocking and confidence rules. The result records a `security` entry
+  per PR, `outputTokens.security`, `findingCounts.security` and a run-level
+  `securityCompleted`. A pass that returns nothing is reported as not security-reviewed, never
+  as clean. The cost report shows a Security review row. A run without the flag dispatches
+  exactly what it did before.
 
 ### What changed in 0.11.1
 

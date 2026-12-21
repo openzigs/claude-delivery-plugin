@@ -109,13 +109,15 @@ async function render(src, argv, facts, blocking) {
   return dispatches
 }
 
-// The seven dispatches, each picked out of a stub run by its label.
+// The dispatches, each picked out of a stub run by its label. A sixth field is the run's
+// arguments when it is not the default '412' (the security pass runs only with --security on).
 const DISPATCHES = [
   ['implement', 'orchestrate', FULL, true, 'implement:'],
   ['full review', 'orchestrate', FULL, true, 'review:'],
   ['light review', 'orchestrate', LIGHT, false, 'review:'],
   ['fix', 'orchestrate', FULL, true, 'fix:'],
   ['re-review', 'orchestrate', FULL, true, 'rereview:'],
+  ['security review', 'orchestrate', FULL, false, 'security:', '412 --security on'],
   ['research', 'plan-epic', null, false, 'research'],
   ['plan', 'plan-epic', null, false, 'plan'],
 ]
@@ -123,11 +125,14 @@ const DISPATCHES = [
 export async function measure(read) {
   const rows = []
   const runs = new Map()
-  for (const [name, wf, facts, blocking, label] of DISPATCHES) {
+  for (const [name, wf, facts, blocking, label, argv = wf === 'orchestrate' ? '412' : 'a stub topic'] of DISPATCHES) {
     const src = read(`workflows/${wf}.js`)
     if (!src) { rows.push({ dispatch: name, missing: `workflows/${wf}.js` }); continue }
-    const key = `${wf}|${JSON.stringify(facts)}|${blocking}`
-    if (!runs.has(key)) runs.set(key, await render(src, wf === 'orchestrate' ? '412' : 'a stub topic', facts, blocking))
+    const key = `${wf}|${JSON.stringify(facts)}|${blocking}|${argv}`
+    if (!runs.has(key)) {
+      // An older ref may reject an argument it does not know: that dispatch did not exist there.
+      try { runs.set(key, await render(src, argv, facts, blocking)) } catch { runs.set(key, []) }
+    }
     const d = runs.get(key).find((x) => (x.label || '').startsWith(label))
     if (!d) { rows.push({ dispatch: name, missing: 'no such dispatch at this ref' }); continue }
     const agentName = String(d.agentType || '').replace(/^delivery:/, '')
