@@ -554,6 +554,28 @@ checks in [`docs/installation.md`](docs/installation.md#verifying-it-loaded).
 
 ---
 
+## What it runs, reads and sends
+
+Everything the plugin does happens through Claude Code's own tools and your own `git` and `gh`
+logins. It bundles no hooks and no MCP servers, reads no credentials, and makes no network call of
+its own.
+
+- **On GitHub, as you:** the agents create branches, commit and push, open pull requests, post
+  reviews and comments, and create issues and labels (`/delivery:plan-epic`). Only
+  `/delivery:land --merge` merges, and only a PR whose last review said merge. `gh` uses its own
+  login; no token is read or sent anywhere else.
+- **On the web:** `delivery:research`, `delivery:code-planner` and the implementer may use
+  `WebSearch` and `WebFetch`, and the Tavily and Context7 MCP servers if you have them (below).
+- **On your machine:** the bundled scripts (`scripts/*.mjs`) are plain Node with no dependencies.
+  The ones the skills run read local files and make read-only `gh` queries. `/delivery:handoff`
+  writes `.claude/handoff.md`. Nothing writes to your `CLAUDE.md`, `AGENTS.md`,
+  `.claude/delivery.md` or permission settings; `/delivery:doctor` only reads them.
+- **Maintainer tools, never run by a skill:** `scripts/bench-run.mjs` and `scripts/eval-run.mjs`
+  start `claude` sessions (they cost model calls), and `bench-run.mjs` creates issues and labels
+  in a scratch repository you name.
+- **Test data:** `evals/` and `bench/` hold small code samples with deliberately planted defects
+  (an SQL injection, a missing null check) for measuring the reviewer. The plugin never runs them.
+
 ## MCP servers: what this plugin needs, and what it merely uses
 
 **Nothing here requires an MCP server** except for the two browser agents. Every other step
