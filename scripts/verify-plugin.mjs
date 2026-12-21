@@ -2152,6 +2152,13 @@ for (const file of workflowFiles) {
       && pr0(r).security.challenge.completed === true && pr0(r).security.challenge.refuted === 0,
     'unsure, a missing index, indexes 0 and 5 of 4, a string index, a verdict with no evidence and a stands-then-refuted duplicate all leave their findings blocking, and nothing throws',
     threw || JSON.stringify(pr0(r).security.findings.map((f) => f.blocking)))
+    // Index 0 names no blocking finding: it must not land on a non-blocking one that was never challenged.
+    r = await run({ argv: '412 --security on', review: stub([B1, NB], { verdicts: [v(0, 'refuted', 'src/c.js:3 is fine'), v(1, 'stands', 'src/a.js:10 builds the query')] }) })
+    sf = pr0(r).security.findings
+    check(sf.length === 2 && sf.every((f) => !f.refuted) && sf.find((f) => f.summary.includes('CH-NB'))?.blocking === false
+      && fixOf(r)?.prompt.includes('CH-NB') && fixOf(r).prompt.includes('CH-ONE')
+      && JSON.stringify(pr0(r).security.challenge) === '{"ran":true,"completed":true,"challenged":1,"refuted":0}',
+    'a verdict with index 0 refutes nothing: a non-blocking finding stays unrefuted and stays in the fix prompt', JSON.stringify({ sf, ch: pr0(r).security.challenge }))
     // A challenge that returns nothing changes nothing, and says so.
     r = await run({ argv: '412 --security on', review: stub([B1, B2], null) })
     check(pr0(r).security.findings.every((f) => f.blocking === true) && pr0(r).security.challenge.completed === false && pr0(r).security.challenge.ran === true

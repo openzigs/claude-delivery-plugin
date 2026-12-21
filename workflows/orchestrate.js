@@ -1112,7 +1112,9 @@ async function securityChallenge(it, iso, findings) {
   const completed = Boolean(got && Array.isArray(got.verdicts))
   const refuted = completed ? refutations(got.verdicts) : new Map()
   const out = findings.map((f) => {
-    const evidence = refuted.get(blockers.indexOf(f) + 1)
+    // A finding that was not sent to the challenge has no number: indexOf is -1, and 0 is not a number it was given.
+    const at = blockers.indexOf(f)
+    const evidence = at >= 0 ? refuted.get(at + 1) : undefined
     return evidence ? { ...f, blocking: false, refuted: true, refutation: evidence } : f
   })
   const count = out.filter((f) => f.refuted).length
