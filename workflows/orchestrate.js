@@ -2,7 +2,7 @@ export const meta = {
   name: 'orchestrate',
   description: 'Run GitHub issues through implement -> review -> fix -> re-review, one PR each',
   whenToUse:
-    'Type /delivery:orchestrate <issue number> to take an issue end to end without naming agents; /delivery:orchestrate 412 413 415 to have one implementer work related issues in turn (one PR each, each reviewed); /delivery:orchestrate 412 413 ; 500 501 to run independent batches concurrently in separate git worktrees. Optional size hint: --points N or --small; --small-model sonnet|inherit|haiku picks the model of the small tier (default sonnet); --small-effort medium|high picks the effort of the small-tier implementer only (default high; medium is unmeasured, for a replay to compare). /delivery:orchestrate --pr 88 89 takes pull requests that already exist through review, fix and re-review with no implement phase. /delivery:orchestrate --epic 47 reads the epic\'s open sub-issues and their dependencies and builds the batches itself. Opt-in and unmeasured: --triage reads each issue\'s story points on haiku first so the size routing applies without a hint; --per-issue gives every issue in a batch its own implementer instead of one shared context; --e2e has delivery:e2e-test add Playwright specs to a UI-labelled PR before its review; --security on|off|auto (default off) gives every PR one attack pass from delivery:security-review before its review, whose findings join the review\'s in the fix loop; auto runs it only where the PR\'s labels, changed paths or added lines show a security surface, or where that is unknown. Experimental --batch-review reviews a batch of PRs in one review instead of one per PR (cheaper, less independent; ignored for a batch with a risk label). Unlike dispatching an implementer by hand, the review phase cannot be skipped: it is a step in this script rather than something a model has to remember. Works in any repository — the constraints come from the project\'s own CLAUDE.md, not from this file. Stops before merging.',
+    'Type /delivery:orchestrate <issue number> to take an issue end to end without naming agents; /delivery:orchestrate 412 413 415 to have one implementer work related issues in turn (one PR each, each reviewed); /delivery:orchestrate 412 413 ; 500 501 to run independent batches concurrently in separate git worktrees. Optional size hint: --points N or --small; --small-model sonnet|inherit|haiku picks the model of the small tier (default sonnet); --small-effort medium|high picks the effort of the small-tier implementer only (default high; medium is unmeasured, for a replay to compare). /delivery:orchestrate --pr 88 89 takes pull requests that already exist through review, fix and re-review with no implement phase. /delivery:orchestrate --epic 47 reads the epic\'s open sub-issues and their dependencies and builds the batches itself. Opt-in and unmeasured: --triage reads each issue\'s story points on haiku first so the size routing applies without a hint; --per-issue gives every issue in a batch its own implementer instead of one shared context; --e2e has delivery:e2e-test add Playwright specs to a UI-labelled PR before its review; --security on|off|auto (default off) gives every PR one attack pass from delivery:security-review before its review, whose findings join the review\'s in the fix loop; auto runs it only where the PR\'s labels, changed paths or added or removed lines show a security surface, or where that is unknown. Experimental --batch-review reviews a batch of PRs in one review instead of one per PR (cheaper, less independent; ignored for a batch with a risk label). Unlike dispatching an implementer by hand, the review phase cannot be skipped: it is a step in this script rather than something a model has to remember. Works in any repository — the constraints come from the project\'s own CLAUDE.md, not from this file. Stops before merging.',
   phases: [
     { title: 'Triage', detail: 'only with --triage or --epic: delivery:triage reads points, labels and dependencies' },
     { title: 'Implement', detail: 'delivery:code-issue takes each issue in the batch to a green PR' },
@@ -138,7 +138,7 @@ const SECURITY_MAX_DIFF_LINES = 1500
 // <security-surface>
 // --security auto: which PRs get the attack pass. A workflow cannot read a diff, so this
 // classifies facts the implementer reports from fixed commands: the changed paths, and the
-// security keywords on added lines. Pure and self-contained: the verifier evaluates this block on
+// security keywords on added and removed lines. Pure and self-contained: the verifier evaluates this block on
 // its own against synthetic diffs, so nothing in it may name anything outside it.
 const SECURITY_LABEL = /secur|auth|privacy|payment|billing/i
 // Tested case-insensitively against each changed path, first match wins. Request-handling paths
@@ -180,7 +180,7 @@ const SECURITY_KEYWORD_PATTERN = Object.keys(KEYWORD_CATEGORY).sort((a, b) => b.
 // failed read is unknown, never "no surface".
 const DIFF_UNREAD = 'diff-unread'
 const securityPipeline = (pr) =>
-  `{ gh pr diff ${pr} || echo '+${DIFF_UNREAD}'; } | grep -E '^[+-][^+-]' | grep -oiE '${DIFF_UNREAD}|${SECURITY_KEYWORD_PATTERN}' | tr '[:upper:]' '[:lower:]' | sort -u`
+  `{ gh pr diff ${pr} || echo '+${DIFF_UNREAD}'; } | grep -vE '^(\\+\\+\\+|---) (a/|b/|/dev/null)' | grep -E '^[+-]' | grep -oiE '${DIFF_UNREAD}|${SECURITY_KEYWORD_PATTERN}' | tr '[:upper:]' '[:lower:]' | sort -u`
 // { surface, matchedPaths, files }. surface is the sorted categories, [] for none, null when the
 // facts that would decide it were not read.
 function securitySurface(changedPaths, diffSignals) {
@@ -655,7 +655,7 @@ if (securityFlag) {
   log(SECURITY === 'on'
     ? 'Security review on (--security on, unmeasured): every PR gets one attack pass from delivery:security-review before its review.'
     : SECURITY === 'auto'
-      ? 'Security review auto (--security auto, unmeasured): a PR gets the attack pass when its labels, paths or added lines show a security surface, or when that is unknown.'
+      ? 'Security review auto (--security auto, unmeasured): a PR gets the attack pass when its labels, paths or added or removed lines show a security surface, or when that is unknown.'
       : 'Security review off (--security off).')
 }
 // Whole-run switches added with the 630-run cost pass. Each is off by default, so a run without
