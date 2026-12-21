@@ -1030,11 +1030,15 @@ const PR_FACTS_SCHEMA = {
   },
   required: ['prs'],
 }
+// A file name is the PR author's: a control character in it becomes `?`, so it cannot start a new
+// line, and any line holding `==` is dropped, so no name can pass for a marker, exact or near.
+// A dropped name leaves the list shorter than changedFiles: unknown, so the pass runs.
+const PR_FILES_JQ = `'.[].filename | gsub("[[:cntrl:]]"; "?")'`
 const prFactsPrompt = (prs) =>
   `Read the security gate facts of pull requests ${prs.map((n) => `#${n}`).join(', ')}, as your instructions ` +
   `describe for pull request facts, and return one entry per pull request as structured output. Run exactly ` +
   `this, in one call, and nothing else:\n\n\`\`\`bash\n` +
-  prs.map((n) => `echo '=== #${n} FILES'; gh api repos/{owner}/{repo}/pulls/${n}/files --paginate --jq '.[].filename' | grep -v '^=== '; ` +
+  prs.map((n) => `echo '=== #${n} FILES'; gh api repos/{owner}/{repo}/pulls/${n}/files --paginate --jq ${PR_FILES_JQ} | grep -v '=='; ` +
     `echo '=== #${n} PR'; gh pr view ${n} --json changedFiles,labels; echo '=== #${n} SIGNALS'; ${securityPipeline(n)}`).join('\n') +
   `\n\`\`\`\n\nFor each pull request #N: changedPaths is every line between \`=== #N FILES\` and \`=== #N PR\`; ` +
   `changedFiles and labels (the names) come from the JSON after \`=== #N PR\`; diffSignals is every line after ` +

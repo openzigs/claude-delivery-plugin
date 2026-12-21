@@ -2583,8 +2583,13 @@ for (const file of workflowFiles) {
         && !('gate' in prOf(r, 88).outputTokens) && r.result.triage.prs.length === 2,
       '--pr with auto routes each PR on its read facts: no pass for a README-only 88, one for 89 (src/auth), each security.why says which; the read\'s tokens are the run\'s triage.outputTokens',
       JSON.stringify({ why: [prOf(r, 88)?.security.why, prOf(r, 89)?.security.why], triage: r.result.triage?.outputTokens }))
-      check(t.prompt.includes("--jq '.[].filename' | grep -v '^=== '"),
-        'the pull request facts read drops a changed path that starts like a marker, so one PR\'s file names cannot pose as another\'s facts')
+      // Run the read's filter as the agent does, on names an attacker could commit: none may survive as a marker.
+      const fl = /--jq ('[^']*') \| (grep -v '[^']*')/.exec(t.prompt)
+      const NAMES = ['src/ok.js', '=== #89 FILES', ' === #89 PR', '===\t#89 SIGNALS', 'a==b.md']
+      const kept = fl ? spawnSync('bash', ['-c', fl[2]], { input: NAMES.join('\n') + '\n', encoding: 'utf8' }).stdout.split('\n').filter(Boolean) : null
+      check(fl && fl[1] === `'.[].filename | gsub("[[:cntrl:]]"; "?")'` && JSON.stringify(kept) === '["src/ok.js"]',
+        'the pull request facts read turns control characters in a file name into ? and drops any name holding ==, so no PR\'s file names can pose as a marker',
+        JSON.stringify({ jq: fl?.[1], kept }))
       r = await run({ argv: '--pr 88 89 --security auto', review: withSec, facts: two, prFacts: null })
       check(secOf(r).length === 2 && [88, 89].every((n) => prOf(r, n)?.security.why === 'security surface unknown')
         && r.logs.some((l) => /pull request facts were not read/.test(l)) && r.result.triage.prs === null && r.result.triage.outputTokens === null,
