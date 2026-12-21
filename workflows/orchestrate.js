@@ -1196,5 +1196,9 @@ return {
     'Nothing was merged. Two review cycles per PR is the cap; if a re-review still reports ' +
     'blocking findings, that is for the caller to resolve rather than a third ' +
     'automated pass. A PR listed in awaitingOwner is blocked only on a person or on time, so no fix ran for it. suggestedProjectNotes are suggestions for the project\'s notes file or ' +
-    'CLAUDE.md; nothing was written to either.',
+    'CLAUDE.md; nothing was written to either.' +
+    // Make the notes visible: retro is how they reach the maintainer, who rarely remembers to run it.
+    (suggestedProjectNotes.length
+      ? `\n${suggestedProjectNotes.length} project ${suggestedProjectNotes.length === 1 ? 'note' : 'notes'} suggested; run \`/delivery:retro\` to review them.`
+      : ''),
 }

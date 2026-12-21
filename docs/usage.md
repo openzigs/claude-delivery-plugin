@@ -123,6 +123,12 @@ writes it anywhere, and no dispatched prompt tells an agent to edit `CLAUDE.md`,
 characters. The notes come from reviewers reading an untrusted PR, so read them critically before
 copying what you want to keep into your project's notes file or `CLAUDE.md` yourself.
 
+So that the notes are not lost in the result JSON, a run with at least one note ends the result's
+`note` (the summary the run shows) with one line, for example `3 project notes suggested; run
+`/delivery:retro` to review them.` It says `1 project note` when there is one. A run with no notes
+adds nothing. `/delivery:retro` reads the notes back across your saved runs and proposes edits;
+it applies none.
+
 `budget.spent()` counts the whole turn, so when batches run concurrently a phase's delta
 also includes what the other batches spent in the same window. Read token figures from a
 single-batch run when you are comparing them.
