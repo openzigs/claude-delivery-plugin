@@ -2897,6 +2897,106 @@ console.log('\n== scripts/cost-report.mjs ==')
 
 // --discover: the persisted runs of the cwd's project, from a synthetic config tree.
 // The tree mirrors Claude Code 2.1.308's layout; every file in it is hand-built.
+// --------------------------------------------- the security phases in both reports
+// The security pass's rows in cost-report and its block in findings-report (/delivery:retro), over
+// synthetic fixtures: attack, challenge and re-check all measured; auto skipping every PR; a pass
+// that did not return; and null tokens. Every older fixture must report byte for byte as it did
+// before these rows existed: scripts/fixtures/report-golden.json holds that output.
+console.log('\n== the security phases in cost-report and findings-report ==')
+{
+  const c = (cond, msg) => (cond ? ok(`security reports: ${msg}`) : bad(`security reports: ${msg}`))
+  const SEC = join(ROOT, 'scripts/fixtures/security-reports')
+  const node = (script, ...a) => spawnSync(process.execPath, [join(ROOT, `scripts/${script}.mjs`), ...a], { encoding: 'utf8' })
+  const parse = (r) => { try { return JSON.parse(r.stdout) } catch { return null } }
+
+  const golden = JSON.parse(readFileSync(join(ROOT, 'scripts/fixtures/report-golden.json'), 'utf8'))
+  const drift = Object.entries(golden).filter(([key, want]) => {
+    const [script, ...rest] = key.split(' ')
+    const got = node(script, ...rest.slice(0, -1), join(ROOT, 'scripts/fixtures', rest[rest.length - 1]))
+    return got.status !== want.status || got.stdout !== want.stdout
+  }).map(([k]) => k)
+  c(Object.keys(golden).length === 28 && drift.length === 0,
+    `every older fixture directory reports byte for byte as before, in text and --json, from both scripts (${Object.keys(golden).length} outputs${drift.length ? `; changed: ${drift.join(', ')}` : ''})`)
+
+  const cr = parse(node('cost-report', '--json', SEC)) || { runs: [], totals: {} }
+  const text = node('cost-report', SEC).stdout
+  const runOf = (id) => cr.runs.find((r) => r.id === id) || { rows: [], total: {} }
+  const rowsOf = (id, phase) => runOf(id).rows.filter((r) => r.phase === phase)
+  const textOf = (id) => { const i = text.indexOf(`== ${id} `); const rest = i < 0 ? '' : text.slice(i + 1); const e = rest.search(/\n(== |Totals)/); return e < 0 ? rest : rest.slice(0, e) }
+  const SECURITY_ROWS = ['Security review', 'Security challenge', 'Security re-check']
+
+  // Attack, challenge and re-check all measured: 40000 + 5000 + 1500 + 9000 + 3000 + 2500 + 1200.
+  const m = runOf('measured.json')
+  c(m.total.outputTokens === 62200 && m.total.unmeasured === 0
+    && JSON.stringify(SECURITY_ROWS.map((p) => rowsOf('measured.json', p)[0]?.outputTokens)) === '[5000,1500,2500]'
+    && m.rows.map((r) => r.phase).join() === 'Implement,Security review,Security challenge,Review,Fix,Security re-check,Re-review'
+    && /total 62,200/.test(textOf('measured.json')),
+  'the fully measured fixture totals 62,200, the sum of every phase including Security review, challenge and re-check, in pipeline order',
+  JSON.stringify(m.total))
+
+  // auto skipped every PR: no security row, and the total of the same run with no security object.
+  const sk = runOf('skipped.json')
+  const skData = JSON.parse(readFileSync(join(SEC, 'skipped.json'), 'utf8'))
+  for (const b of skData.batches) for (const p of b.prs) delete p.security
+  const crMod = await import(join(ROOT, 'scripts/cost-report.mjs'))
+  const bare = crMod.summarise([{ id: 'skipped.json', data: skData }]).runs[0]
+  c(sk.rows.every((r) => !SECURITY_ROWS.includes(r.phase)) && !SECURITY_ROWS.some((p) => textOf('skipped.json').includes(p))
+    && sk.total.outputTokens === 45490 && bare.total.outputTokens === sk.total.outputTokens,
+  'the fixture auto skipped everywhere prints no security review, challenge or re-check row, and totals 45,490, as the same run without its security object does',
+  JSON.stringify({ total: sk.total, bare: bare.total }))
+
+  // A pass that did not return: flagged, and its findings are not available, not zeros.
+  const lostRow = rowsOf('did-not-return.json', 'Security review')[0] || {}
+  c(lostRow.securityDidNotReturn === true && lostRow.findings === 'n/a'
+    && /Security review +4,000 +high +session model +n\/a +SECURITY REVIEW DID NOT RETURN/.test(textOf('did-not-return.json'))
+    && cr.totals.security?.passesNotReturned?.security === 1 && cr.totals.security?.passesCounted?.security === 2
+    && /findings security c0 h3 m1 l1 n0 over 2 security passes \(1 security pass did not return, not counted\)/.test(text),
+  'the did-not-return fixture prints SECURITY REVIEW DID NOT RETURN with findings n/a, and the totals leave that pass out of the security finding counts',
+  JSON.stringify({ row: lostRow, totals: cr.totals.security }))
+
+  // null tokens: not measured, never 0.
+  const nr = SECURITY_ROWS.map((p) => rowsOf('null-tokens.json', p)[0])
+  c(nr.every((r) => r && r.outputTokens === null) && SECURITY_ROWS.every((p) => new RegExp(`${p} +not measured`).test(textOf('null-tokens.json')))
+    && !/ 0 /.test(textOf('null-tokens.json').split('\n').filter((l) => /Security/.test(l)).join('\n')),
+  'the null-token fixture prints "not measured" for every security row and never 0', textOf('null-tokens.json').slice(0, 300))
+
+  // findings-report: the security pass block, with the counts the fixtures hold.
+  const fr = parse(node('findings-report', '--json', SEC)) || {}
+  const frText = node('findings-report', SEC).stdout
+  const s = fr.security || {}
+  c(s.prs === 5 && s.gatedIn === 3 && s.gatedOut === 2 && s.blockingRaised === 4 && s.refuted === 2 && s.surviving === 2
+    && s.recheckBlockingSent === 2 && s.recheckNotClosed === 1 && s.notReturned === 1
+    && s.outReasons?.['no security surface in <n> changed files'] === 2 && s.surfaces?.['access-control'] === 1,
+  'retro counts 3 gated in, 2 gated out (one skip reason, twice), 4 blocking security findings raised, 2 refuted, 2 surviving, 1 not closed at re-check, 1 pass not returned',
+  JSON.stringify(s))
+  c(/security pass \(--security on or auto\)/.test(frText) && /gated in \/ out +3 \/ 2 of 5 PRs/.test(frText)
+    && /4 raised, 2 refuted by the challenge, 2 surviving/.test(frText) && /not closed at re-check +1 of 2/.test(frText)
+    && /did not return +1 security pass, 0 re-checks/.test(frText),
+  'retro prints the security pass block with those numbers', frText.split('security pass')[1]?.slice(0, 400))
+  const frMod = await import(join(ROOT, 'scripts/findings-report.mjs'))
+  const pr = (security) => ({ pr: 1, reviewCompleted: true, review: { findings: [] }, ...(security ? { security } : {}) })
+  const one = (prs) => [{ batches: [{ issues: [1], prs }] }]
+  const noSec = frMod.summarise(one([pr(null)])), offSec = frMod.summarise(one([pr({ mode: 'off', ran: false, why: 'flag off' })]))
+  c(!('security' in noSec) && !('security' in offSec) && !/security pass/.test(frMod.render(noSec)) && !/security pass/.test(frMod.render(offSec)),
+    'a result with no security object, or with the flag off, prints no security block')
+  const found = (n) => Array.from({ length: n }, () => ({ blocking: true, severity: 'high' }))
+  const quiet = frMod.summarise(one(Array.from({ length: 6 }, () => pr({ mode: 'auto', ran: true, completed: true, why: 'surface: injection', surface: ['injection'], findings: [] }))))
+  const refuting = frMod.summarise(one([pr({ mode: 'on', ran: true, completed: true, why: '--security on', findings: [...found(1), ...Array.from({ length: 3 }, () => ({ blocking: false, refuted: true }))] })]))
+  const fewer = frMod.summarise(one([pr({ mode: 'auto', ran: true, completed: true, why: 'surface: injection', findings: found(4) })]))
+  const sq = frMod.suggestions(quiet).join(' | '), sr = frMod.suggestions(refuting).join(' | ')
+  c(/gate is wider than this project needs/.test(sq) && /6 of 6/.test(sq) && /refuted by the challenge \(3 of 4\)/.test(sr) && frMod.suggestions(fewer).length === 0,
+    'retro suggests a narrower gate when most auto passes found nothing, and names the challenge when most blocking findings were refuted; neither fires otherwise',
+    `${sq} || ${sr}`)
+  c(Array.isArray(cr.runs) && 'security' in (cr.totals || {}) && runOf('did-not-return.json').rows.some((r) => r.securityDidNotReturn === true) && 'security' in fr,
+    '--json of both scripts carries the new fields: cost-report totals.security and rows[].securityDidNotReturn, findings-report security')
+  const doc = (f) => readFileSync(join(ROOT, f), 'utf8')
+  const crSkill = doc('skills/cost-report/SKILL.md'), retroSkill = doc('skills/retro/SKILL.md'), usage = doc('docs/usage.md')
+  const usageCost = usage.slice(usage.indexOf('### Reading the cost of a run')), usageRetro = usage.slice(usage.indexOf('### What the reviews keep finding'), usage.indexOf('### Reading the cost of a run'))
+  c(/`Security review`/.test(crSkill) && /SECURITY REVIEW DID NOT RETURN/.test(crSkill) && /\*\*security pass\*\* block/.test(retroSkill)
+    && /SECURITY REVIEW DID NOT RETURN/.test(usageCost) && /`findings security`/.test(usageCost) && /\*\*security pass\*\*/.test(usageRetro) && /refuted by the challenge/.test(usageRetro),
+  'the cost-report and retro skills, and docs/usage.md (Reading the cost of a run, What the reviews keep finding), describe the security rows and block')
+}
+
 console.log('\n== cost-report --discover ==')
 {
   const SCRIPT = join(ROOT, 'scripts/cost-report.mjs')
