@@ -52,8 +52,9 @@ export const CAVEAT =
 
 const NA = 'n/a'
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'nit']
-// Security review (--security) is listed only for a PR whose pass ran: it has a key of its own.
-const ORCHESTRATE_PHASES = [['Security review', 'security'], ['Review', 'review'], ['Fix', 'fix'], ['Re-review', 'rereview']]
+// Security gate (--security auto) and Security review (--security) are listed only for a PR
+// where they ran: each has a key of its own.
+const ORCHESTRATE_PHASES = [['Security gate', 'gate'], ['Security review', 'security'], ['Review', 'review'], ['Fix', 'fix'], ['Re-review', 'rereview']]
 
 // A present-but-null field is "not measured" (null); an absent one is n/a.
 const cell = (obj, key, ok) => {
