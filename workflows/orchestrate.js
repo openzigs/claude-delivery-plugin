@@ -175,13 +175,20 @@ const HIT_CATEGORY = Object.fromEntries(Object.entries(KEYWORD_CATEGORY).map(([k
 // Longest first, so a JavaScript RegExp picks what POSIX grep's leftmost-longest match picks.
 const SECURITY_KEYWORD_PATTERN = Object.keys(KEYWORD_CATEGORY).sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
   .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+// Added and removed lines both count: deleting a permission check is a security change. A diff
+// gh could not read (too large, a network error) prints DIFF_UNREAD instead of nothing, so a
+// failed read is unknown, never "no surface".
+const DIFF_UNREAD = 'diff-unread'
 const securityPipeline = (pr) =>
-  `gh pr diff ${pr} | grep -E '^\\+[^+]' | grep -oiE '${SECURITY_KEYWORD_PATTERN}' | tr '[:upper:]' '[:lower:]' | sort -u`
+  `{ gh pr diff ${pr} || echo '+${DIFF_UNREAD}'; } | grep -E '^[+-][^+-]' | grep -oiE '${DIFF_UNREAD}|${SECURITY_KEYWORD_PATTERN}' | tr '[:upper:]' '[:lower:]' | sort -u`
 // { surface, matchedPaths, files }. surface is the sorted categories, [] for none, null when the
 // facts that would decide it were not read.
 function securitySurface(changedPaths, diffSignals) {
-  const paths = Array.isArray(changedPaths) ? changedPaths.filter((p) => typeof p === 'string') : null
-  const signals = Array.isArray(diffSignals) ? diffSignals.filter((s) => typeof s === 'string' && s.trim()) : null
+  // An open PR changes at least one file: an empty list is a failed read, so unknown.
+  const listed = Array.isArray(changedPaths) ? changedPaths.filter((p) => typeof p === 'string' && p) : []
+  const paths = listed.length ? listed : null
+  const read = Array.isArray(diffSignals) ? diffSignals.filter((s) => typeof s === 'string' && s.trim()) : null
+  const signals = read && !read.some((s) => s.trim().toLowerCase() === DIFF_UNREAD) ? read : null
   const cats = new Set()
   const matchedPaths = []
   let inertOnly = Boolean(paths && paths.length)
@@ -884,7 +891,7 @@ const implementPrompt = (lane, rules) => {
     (SECURITY === 'auto'
       ? `;\n- in that same call, for the security gate: changedPaths, from ` +
         `\`gh pr view <pr> --json files --jq '.files[].path'\`, and diffSignals, the output lines of ` +
-        `\`${securityPipeline('<pr>')}\` ([] if it prints nothing). Report either as null if you could not read it.`
+        `\`${securityPipeline('<pr>')}\` ([] if it prints nothing; every line it prints, \`${DIFF_UNREAD}\` included). Report either as null if you could not read it.`
       : '.')
   )
 }

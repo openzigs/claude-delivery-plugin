@@ -227,11 +227,12 @@ its `next` field.
 | `--security auto` | The same pass, only for a PR with a security surface (below); a skipped PR costs nothing and has no `outputTokens.security` | Unmeasured, like `on`; the keyword and path lists are a starting set, not a measured one |
 | `--security on` | `delivery:security-review` attacks each PR's diff before its review, on the session model at `high` effort, and its findings join the review's in the fix loop. It reads the diff with `gh` and writes nothing. `--security off` is the same as no flag | Unmeasured: it adds an agent per PR, and no eval has yet shown what it finds that the review's own security step misses |
 
-**How `--security auto` decides (opt-in).** the attack pass runs only for a PR with a security surface. The workflow decides it from facts
+**How `--security auto` decides (opt-in).** The attack pass runs only for a PR with a security surface. The workflow decides it from facts
 the implementer reads with fixed commands in its usual batched call: the PR's changed paths, and
-the security keywords on its added lines (one `gh pr diff | grep` pipeline the prompt spells out).
+the security keywords on its added and removed lines (one `gh pr diff | grep` pipeline the prompt
+spells out; removing a permission check counts).
 In order: a label containing `secur`, `auth`, `privacy`, `payment` or `billing` runs it; facts that
-could not be read run it (`security surface unknown`: **unknown means run**); a path or keyword in
+could not be read run it, a diff `gh` could not return and an empty list of changed files included (`security surface unknown`: **unknown means run**); a path or keyword in
 any category runs it (`surface: <categories>`); anything else is skipped at no token cost
 (`no security surface in <n> changed files`). The categories are `access-control` (auth, session
 and token paths, and request handlers, routes and controllers, because a missing authorisation

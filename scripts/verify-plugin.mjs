@@ -2080,12 +2080,12 @@ for (const file of workflowFiles) {
         'SECURITY_KEYWORDS and the pattern built from them hold no quote, backtick or $ (an agent pastes it into a shell command)', G.SECURITY_KEYWORD_PATTERN)
       // What an implementer reports for a diff: the b/ path of each file, and the pipeline's output.
       const pathsOf = (diff) => [...diff.matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((m) => m[1])
-      const added = (diff) => diff.split('\n').filter((l) => /^\+[^+]/.test(l))
+      const added = (diff) => diff.split('\n').filter((l) => /^[+-][^+-]/.test(l))
       const signalsJs = (diff) => [...new Set(added(diff).flatMap((l) => [...l.matchAll(new RegExp(G.SECURITY_KEYWORD_PATTERN, 'gi'))].map((m) => m[0].toLowerCase())))].sort()
       // The same pattern through real grep, as the agent runs it (minus gh, plus no shell).
       const grepOut = (args, input) => { const x = spawnSync('grep', args, { input, encoding: 'utf8' }); return x.status === 0 ? x.stdout : x.status === 1 ? '' : null }
       const signalsGrep = (diff) => {
-        const lines = grepOut(['-E', '^\\+[^+]'], diff)
+        const lines = grepOut(['-E', '^[+-][^+-]'], diff)
         const hits = lines == null ? null : lines === '' ? '' : grepOut(['-oiE', G.SECURITY_KEYWORD_PATTERN], lines)
         return hits == null ? null : [...new Set(hits.split('\n').filter(Boolean).map((h) => h.toLowerCase()))].sort()
       }
@@ -2111,6 +2111,20 @@ for (const file of workflowFiles) {
         `security-surface fixtures: ${wrong.join('; ') || `run ${ran.length}, skip ${skipped.length}, categories ${[...covered].join(',')}`}`)
       check(drift.length === 0 && cases.every((c) => signalsGrep(c.text) !== null),
         'the keyword pattern finds the same hits through grep -E as through a JavaScript RegExp, on every fixture', drift.join('; ') || 'grep could not be run')
+    }
+    // The pipeline as an agent runs it, with gh stubbed: a removed check counts, and a diff gh
+    // could not read prints the unread marker rather than nothing.
+    if (G) {
+      const sh = (ghBody) => spawnSync('bash', ['-c', `gh() { ${ghBody}; }; ${G.securityPipeline(7)}`], { encoding: 'utf8' })
+      const DIFF = 'diff --git a/src/a.js b/src/a.js\n--- a/src/a.js\n+++ b/src/a.js\n@@ -1,2 +1,1 @@\n-  if (!user.hasPermission(x)) deny()\n   next()\n'
+      const removed = sh(`printf '%s' '${DIFF.replace(/'/g, '')}'`)
+      const failed = sh('echo boom >&2; return 1')
+      const fRoute = G.routeSecurity('auto', [], { changedPaths: ['src/a.js'], diffSignals: failed.stdout.split('\n').filter(Boolean) })
+      check(removed.stdout.trim() === 'permission' && failed.stdout.trim() === 'diff-unread' && fRoute.run && fRoute.why === 'security surface unknown',
+        'the gate pipeline counts a removed line, and a failed gh pr diff reads as unknown, so the pass runs',
+        JSON.stringify({ removed: removed.stdout, failed: failed.stdout, why: fRoute.why }))
+      const empty = G.routeSecurity('auto', [], { changedPaths: [], diffSignals: [] })
+      check(empty.run && empty.why === 'security surface unknown', 'an empty changed-file list is a failed read, so the pass runs', JSON.stringify(empty))
     }
     const facts = (changedPaths, diffSignals, labels = ['enhancement']) => ({ 412: { changedPaths, diffSignals, labels } })
     const withSec = (o) => (o.agentType === 'delivery:security-review' ? { findings: [], coverage: 'diff' } : CLEAN_REVIEW)

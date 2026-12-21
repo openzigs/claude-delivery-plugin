@@ -232,9 +232,11 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
   has yet shown what it finds that the review's own security step misses.
 - **`--security auto`** (opt-in, also unmeasured): the attack pass runs only for a PR with a security surface. The workflow decides it from facts
   the implementer reads with fixed commands in its usual batched call: the PR's changed paths, and
-  the security keywords on its added lines (one `gh pr diff | grep` pipeline the prompt spells out).
+  the security keywords on its added and removed lines (one `gh pr diff | grep` pipeline the prompt
+  spells out; removing a permission check counts).
   In order: a label containing `secur`, `auth`, `privacy`, `payment` or `billing` runs it; facts that
-  could not be read run it (`security surface unknown`: **unknown means run**); a path or keyword in
+  could not be read run it, a diff `gh` could not return and an empty list of changed files included
+  (`security surface unknown`: **unknown means run**); a path or keyword in
   any category runs it (`surface: <categories>`); anything else is skipped at no token cost
   (`no security surface in <n> changed files`). The categories are `access-control` (auth, session
   and token paths, and request handlers, routes and controllers, because a missing authorisation
@@ -676,7 +678,7 @@ while running different code, and nobody can tell which copy produced a result.
 ### What changed in 0.13.0
 
 - **`/delivery:orchestrate --security auto`** (opt-in, unmeasured): the attack pass from 0.12.0,
-  run only for a PR whose labels, changed paths or added lines show a security surface, and
+  run only for a PR whose labels, changed paths or added or removed lines show a security surface, and
   otherwise skipped at no token cost with the reason logged. Unknown means run. With `auto`, the
   implementer also reports `changedPaths` and `diffSignals` from fixed `gh` commands. With `off`
   or `on`, its prompt and schema are unchanged. Each PR's `security` record gains `surface`.
