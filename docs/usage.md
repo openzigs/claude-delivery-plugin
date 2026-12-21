@@ -382,6 +382,8 @@ example of this — it can dispatch `delivery:code-issue` and `delivery:code-rev
 | `delivery:ui-vision` | "Walk through the UI", "reproduce this visually" | **Requires the Playwright MCP server.** Writes no tests |
 | `delivery:land` | Never directly: `/delivery:land` dispatches it, one PR at a time | Writes only what a merge from the base requires. Never force-pushes, bypasses a check, or deletes a branch; merges only in Merge mode |
 | `delivery:triage` | Never directly: `/delivery:orchestrate --triage` or `--epic` dispatches it | Holds `Bash` only. Reports issue facts as written; estimates and changes nothing. Runs on Haiku at low effort |
+| `delivery:security-review` | Never directly: only the workflow dispatches it (no workflow does yet) | Read-only: `disallowedTools: Write, Edit`; never runs the project's code, tests or installers, never publishes. Reports only what the diff introduces, each finding with an exploit |
+| `delivery:security-challenge` | Never directly: only the workflow dispatches it (no workflow does yet) | Read-only, with the same rules. Gets each finding's location, severity, category and summary, never the reasoning; refutes only on a cited `file:line` |
 
 Two design decisions worth understanding:
 

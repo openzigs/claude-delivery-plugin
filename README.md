@@ -8,7 +8,7 @@ claude plugin install delivery@claude-delivery-plugin
 Then, in any GitHub repository, `/delivery:orchestrate <issue number>` takes that issue to a
 reviewed pull request. **Website: [openzigs.com/claude-delivery-plugin](https://openzigs.com/claude-delivery-plugin/)**
 
-A project-agnostic delivery pipeline for Claude Code: three workflows, nine agents and
+A project-agnostic delivery pipeline for Claude Code: three workflows, eleven agents and
 twelve skills that take a GitHub issue from implementation through **independent review**,
 fix and re-review — or turn a topic into a filed epic with sub-issues — plus a read-only
 report of what each run cost.
@@ -496,6 +496,8 @@ words ("review PR 88"), but then the main model decides whether to use it.
 | `delivery:ui-vision` | Drives a real headed browser through a running app and files what it finds. Writes no tests | Directly ("walk through the settings page") |
 | `delivery:land` | Brings one reviewed PR up to date with its base, resolves conflicts, re-runs gates and CI; merges only in Merge mode. Never force-pushes or bypasses a check | By `/delivery:land` |
 | `delivery:triage` | Reads issues and reports their state, story points, labels, open PR, dependencies and owner-only criteria, exactly as written. Read-only | By `/delivery:orchestrate` with `--triage` or `--epic` |
+| `delivery:security-review` | Attacks one PR's diff and reports only what the diff introduces, each finding with an exploit. Read-only: never runs the project's code, publishes or edits | Only by the workflow, never directly. No workflow dispatches it yet |
+| `delivery:security-challenge` | Given security findings without their reasoning, tries to disprove each from the code; refutes only on a cited `file:line`. Read-only, like the attack agent | Only by the workflow, never directly. No workflow dispatches it yet |
 
 ### Skills
 
@@ -546,7 +548,7 @@ claude plugin details delivery
 claude --plugin-dir /path/to/claude-delivery-plugin plugin details delivery
 ```
 
-You should see `Skills (12)` and `Agents (9)`.
+You should see `Skills (12)` and `Agents (11)`.
 
 `claude plugin details` does **not** list workflows — true of every plugin. To confirm them,
 type `/` in a session and look for `/delivery:orchestrate` and `/delivery:plan-epic`. More
@@ -640,6 +642,14 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.11.1
+
+- **Two read-only security agents ship, not yet dispatched.** `delivery:security-review` attacks a
+  pull request's diff and reports only defects the diff introduces, each with an exploit;
+  `delivery:security-challenge` tries to disprove findings it is handed from the code alone. Both
+  hold no write tools, never run the project's code and never publish to GitHub. No workflow
+  dispatches them in this release, so no run changes.
 
 ### What changed in 0.11.0
 
@@ -802,7 +812,7 @@ docs/                  # installation, usage, configuration, gotchas, customisin
    ```bash
    node scripts/verify-plugin.mjs              # structure, frontmatter, meta purity, phase order
    claude plugin validate . --strict           # manifest schema, warnings as errors
-   claude --plugin-dir . plugin details delivery   # expect Skills (12), Agents (9)
+   claude --plugin-dir . plugin details delivery   # expect Skills (12), Agents (11)
    ```
 4. Keep it project-agnostic. This is the one rule that matters: no project names, no
    organisation names, no domain vocabulary, no toolchain assumptions, and no bare issue

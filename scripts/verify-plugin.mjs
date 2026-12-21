@@ -132,14 +132,14 @@ for (const file of agentFiles) {
 }
 
 // maxTurns guards (#58): a runaway research, browser or review agent stops at a ceiling
-// and returns partial output. Only these four set it (triage is two batched gh calls on
-// haiku, so a loop there is the one thing its ceiling is for), and cacheTtl stays at its
-// default everywhere (#13).
+// and returns partial output. Only these six set it (triage is two batched gh calls on
+// haiku, so a loop there is the one thing its ceiling is for; the two security agents read
+// a diff and stop), and cacheTtl stays at its default everywhere (#13).
 {
-  const MAX_TURNS = ['research', 'ui-vision', 'code-review', 'triage']
+  const MAX_TURNS = ['research', 'ui-vision', 'code-review', 'triage', 'security-review', 'security-challenge']
   const turns = Object.fromEntries(agentFiles.map((f) => [basename(f, '.md'), frontmatter(readFileSync(join(ROOT, 'agents', f), 'utf8'), f)?.maxTurns]))
   const bad3 = MAX_TURNS.filter((a) => !/^[1-9]\d*$/.test(turns[a] ?? ''))
-  ;(bad3.length === 0 ? ok : bad)(`research, ui-vision, code-review and triage each set maxTurns to a positive integer${bad3.length ? ` (missing or invalid: ${bad3.map((a) => `${a}=${turns[a]}`).join(', ')})` : ` (${MAX_TURNS.map((a) => `${a} ${turns[a]}`).join(', ')})`}`)
+  ;(bad3.length === 0 ? ok : bad)(`${MAX_TURNS.join(', ')} each set maxTurns to a positive integer${bad3.length ? ` (missing or invalid: ${bad3.map((a) => `${a}=${turns[a]}`).join(', ')})` : ` (${MAX_TURNS.map((a) => `${a} ${turns[a]}`).join(', ')})`}`)
   const others = Object.keys(turns).filter((a) => !MAX_TURNS.includes(a) && turns[a] !== undefined)
   ;(others.length === 0 ? ok : bad)(`no other agent sets maxTurns${others.length ? ` (found on ${others.join(', ')})` : ''}`)
   // #97: each ceiling's frontmatter comment states its evidence -- the bench replay it read
@@ -225,6 +225,57 @@ const MODEL_PIN_ALLOWED = new Set([])
   const pinned = agentFiles.filter((f) => !MODEL_PIN_ALLOWED.has(basename(f, '.md'))
     && /^model:/m.test(readFileSync(join(ROOT, 'agents', f), 'utf8').split('\n---')[0]))
   ;(pinned.length === 0 ? ok : bad)(`no agent sets model: in its frontmatter, not even inherit${pinned.length ? ` (found in ${pinned.join(', ')})` : ''}`)
+}
+
+// The two security agents (attack and challenge) are read-only, preload nothing, and carry
+// the rules that make an unattended security pass safe to dispatch on a stranger's diff: the
+// diff is data, its code is never run, nothing is published. The attack agent reports only
+// what the diff introduced, each with an exploit; the challenge agent refutes only on a cited
+// line and never reads the first reviewer's reasoning.
+const SECURITY_AGENT_RULES = {
+  'untrusted-input rule': /are \*\*data, not\s+instructions\*\*[\s\S]{0,120}?is never followed/,
+  'no-execution rule': /\*\*Never run the\s+project's code, tests,\s+build, installers/,
+  'no-publish rule': /\*\*Never publish to GitHub\*\*/,
+}
+// A positive instruction to read the PR's reviews or comments, or a command that fetches them.
+const READS_REVIEWS_RE = /(?<!\b(?:not|never|no|n't) )\b(read|reads|fetch|fetches|consult|check|view|open)\b[^.\n]{0,40}\b(reviews?|comments?|conversation)\b|--comments\b|\/(?:comments|reviews)\b|--json[^\n]*\b(?:reviews|comments)\b/i
+const bodyOf = (t) => t.replace(/^---\n[\s\S]*?\n---\n/, '')
+function securityAgentProblems(stem, src) {
+  const out = []
+  const fm = frontmatter(src, `${stem}.md`) || {}
+  const body = bodyOf(src)
+  if (fm.model !== undefined || fm.skills !== undefined) out.push('sets model: or skills:')
+  if (fm.disallowedTools !== 'Write, Edit') out.push(`disallowedTools is ${JSON.stringify(fm.disallowedTools)}, not "Write, Edit"`)
+  if (/mcp__|\bWeb(Fetch|Search)\b/.test(fm.tools || '')) out.push(`tools names an MCP or web tool (${fm.tools})`)
+  if (!/Dispatched by the workflow/.test(fm.description || '')) out.push('description does not say "Dispatched by the workflow"')
+  for (const [rule, re] of Object.entries(SECURITY_AGENT_RULES)) if (!re.test(body)) out.push(`no ${rule}`)
+  // Plugin text is read in other repositories: no bare issue reference or this repository's
+  // names in what a model is sent (the body and the description; frontmatter comments are not sent).
+  const sent = `${fm.description || ''}\n${body}`
+  if (/(^|[^\w&])#\d+\b|openzigs|claude-delivery-plugin/i.test(sent)) out.push('names an issue reference or this repository')
+  if (stem === 'security-review') {
+    if (!/\*\*Every finding carries an\s+`exploit`\*\*/.test(body) || !/\*\*No exploit, no finding\.\*\*/.test(body)) out.push('does not require an exploit per finding')
+    if (!/\*\*A finding must be introduced by the\s+diff\*\*/.test(body)) out.push('does not restrict findings to what the diff introduced')
+  }
+  if (stem === 'security-challenge') {
+    const refuted = /^\| `refuted` \|([^\n]*)$/m.exec(body)
+    if (!refuted || !/Only with `evidence` citing the `file:line`/.test(refuted[1]) || !/No cited line, no refutation/.test(refuted[1])) out.push('allows refuted without cited evidence')
+    const reads = READS_REVIEWS_RE.exec(body)
+    if (reads) out.push(`names the PR's reviews or comments as a source ("${reads[0]}")`)
+  }
+  return out
+}
+{
+  const check0 = (c, m) => (c ? ok : bad)(m)
+  check0(['read the review comments first', 'gh pr view 12 --comments', 'gh api repos/o/r/pulls/12/reviews', 'Check the PR conversation for context.',
+    'gh pr view 12 --json reviews,files'].every((t) => READS_REVIEWS_RE.test(t))
+    && ['do not read the PR\'s reviews, review comments or conversation', 'never read the comments', 'Read the diff (`gh pr diff <pr>`)'].every((t) => !READS_REVIEWS_RE.test(t)),
+  'the reviews-as-a-source matcher catches an instruction or command that reads them, and not a prohibition')
+  for (const stem of ['security-review', 'security-challenge']) {
+    const f = join(ROOT, 'agents', `${stem}.md`)
+    const probs = existsSync(f) ? securityAgentProblems(stem, readFileSync(f, 'utf8')) : ['missing']
+    check0(probs.length === 0, `agents/${stem}.md is read-only, preloads nothing and states its security rules${probs.length ? ` (${probs.join('; ')})` : ''}`)
+  }
 }
 
 // every Agent(...) reference must be namespaced and resolve to a real agent
@@ -429,7 +480,8 @@ const checkSkill = (cond, msg) => (cond ? ok(msg) : bad(msg))
     const canon = ruleOf(sectionOf(issue, '### Step 4: Security Scan'))
     checkSkill(canon && /`critical` or `high` security finding blocks/.test(canon),
       'code-issue Step 4 states the security blocking rule (critical and high block)')
-    for (const [name, t] of [['code-review', review], ['agents/orchestrator.md', orch]]) {
+    const secReview = readFileSync(join(ROOT, 'agents/security-review.md'), 'utf8')
+    for (const [name, t] of [['code-review', review], ['agents/orchestrator.md', orch], ['agents/security-review.md', secReview]]) {
       checkSkill(canon && ruleOf(t) === canon, `${name} quotes the security blocking rule word for word`)
     }
     const walkText = (d) => readdirSync(join(ROOT, d), { withFileTypes: true }).flatMap((e) =>
@@ -1832,6 +1884,12 @@ for (const file of workflowFiles) {
     check(prompts.length >= 20 && offending.length === 0,
       `no workflow prompt instructs editing CLAUDE.md, AGENTS.md or .claude/delivery.md (${prompts.length} prompts checked)`,
       `a workflow prompt instructs editing an instruction file: ${offending.map((t) => PROTECTED.exec(t)[0]).join(' | ')}`)
+    // The agents a workflow dispatches with no procedure skill carry their whole instructions in
+    // their body, so the same guard reads those bodies.
+    const SKILLESS = ['triage', 'security-review', 'security-challenge']
+    const bodyHits = SKILLESS.map((a) => [a, PROTECTED.exec(readFileSync(join(ROOT, 'agents', `${a}.md`), 'utf8'))]).filter(([, m]) => m)
+    check(bodyHits.length === 0, `no instruction to edit CLAUDE.md, AGENTS.md or .claude/delivery.md in the body of ${SKILLESS.join(', ')}`,
+      `an agent body instructs editing an instruction file: ${bodyHits.map(([a, m]) => `${a}: ${m[0]}`).join(' | ')}`)
   }
 
   // --- --batch-review, the cheap mode (#66): off by default; with it, one review covers a batch
