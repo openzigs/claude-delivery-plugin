@@ -1772,6 +1772,18 @@ for (const file of workflowFiles) {
     r = await run({ review: null })
     check(JSON.stringify(r.result.suggestedProjectNotes) === '[]', 'a review that never returned adds no note and does not throw')
     check(/nothing was written to either/.test(r.result.note), 'the result says the notes were not written anywhere')
+    // The notes are only useful if the maintainer sees them (#110): the note ends with a pointer to retro.
+    const retroLine = (n) => `\n${n} project ${n === 1 ? 'note' : 'notes'} suggested; run \`/delivery:retro\` to review them.`
+    r = await run({ argv: '412 413 415', review: durable })
+    check(r.result.suggestedProjectNotes.length === 2 && r.result.note.endsWith(retroLine(2)),
+      'a run with 2 notes ends its note with "2 project notes suggested; run `/delivery:retro` to review them."',
+      `note ends: ${JSON.stringify(r.result.note.slice(-90))}`)
+    r = await run({ review: { ...CLEAN_REVIEW, durableFinding: 'Scoped queries must filter on tenant_id.' } })
+    check(r.result.suggestedProjectNotes.length === 1 && r.result.note.endsWith(retroLine(1)) && !/1 project notes/.test(r.result.note),
+      'a run with 1 note says "note", not "notes"', `note ends: ${JSON.stringify(r.result.note.slice(-90))}`)
+    r = await run()
+    check(r.result.suggestedProjectNotes.length === 0 && !/\/delivery:retro|project notes? suggested/.test(r.result.note),
+      'a run with no notes has no retro line', `note = ${JSON.stringify(r.result.note.slice(-90))}`)
     // No dispatched prompt, in any workflow or route, instructs editing CLAUDE.md, AGENTS.md or
     // .claude/delivery.md. The matcher is proven able to fail on a prompt that does.
     const PROTECTED_RE = /(?<!\b(?:not|never|no|n't) )\b(edit|edits|editing|write|writes|writing|modify|modifies|update|updates|append|appends|add|adds|record|records|save|saves|put|puts|commit|commits|amend|amends|store|stores|log|logs)\b[^.\n]{0,80}(CLAUDE\.md|AGENTS\.md|\.claude\/delivery\.md)/i
