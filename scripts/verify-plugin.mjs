@@ -956,14 +956,14 @@ const stubParallel = (thunks) => Promise.all(thunks.map((t) => t().catch(() => n
 // A stub `budget` whose spent() grows by a fixed, distinct amount per dispatch
 // kind, so a per-phase delta can only be right if it is taken around the right call.
 // Without `budget`, the runner leaves it undefined, as a runtime without it would.
-const TOKENS = { implement: 1000, review: 200, fix: 30, rereview: 4, research: 500, plan: 60, security: 7, gate: 3, challenge: 11, fixgate: 13, recheck: 17, rechallenge: 19 }
+const TOKENS = { implement: 1000, review: 200, fix: 30, rereview: 4, research: 500, plan: 60, security: 7, gate: 3, challenge: 11, fixgate: 13, recheck: 17, rechallenge: 19, triage: 23 }
 const meteredBudget = () => {
   let n = 0
   return { budget: { total: null, spent: () => n, remaining: () => Infinity }, charge: (label) => { n += TOKENS[label.split(':')[0]] ?? 0 } }
 }
 
 function runner(body) {
-  return async ({ argv = '412', review = CLEAN_REVIEW, facts = {}, implement, gate, fix = FIX_RESULT, budget } = {}) => {
+  return async ({ argv = '412', review = CLEAN_REVIEW, facts = {}, implement, gate, prFacts, fix = FIX_RESULT, budget } = {}) => {
     const dispatches = [], logs = [], seq = []
     let current = null
     const meter = budget === 'metered' ? meteredBudget() : null
@@ -984,11 +984,16 @@ function runner(body) {
         // The --security auto gate reads a PR's facts: by default the ones `facts` gives its issue
         // (gate:412) or PR (gate:pr88), with changedFiles the path count unless set. The gate on a
         // fix's own diff (fixgate:412) reads facts['fix:412'].
+        const gateFacts = (f) => ({ changedPaths: f.changedPaths ?? null, labels: f.prLabels ?? [], diffSignals: f.diffSignals ?? null,
+          changedFiles: 'changedFiles' in f ? f.changedFiles : Array.isArray(f.changedPaths) ? f.changedPaths.length : null })
         if (o.schema?.properties?.diffSignals) {
           if (gate !== undefined) return typeof gate === 'function' ? gate(o) : gate
-          const f = facts[o.label.startsWith('fixgate:') ? `fix:${o.label.slice('fixgate:'.length)}` : o.label.slice('gate:'.length)] || {}
-          return { changedPaths: f.changedPaths ?? null, labels: f.prLabels ?? [], diffSignals: f.diffSignals ?? null,
-            changedFiles: 'changedFiles' in f ? f.changedFiles : Array.isArray(f.changedPaths) ? f.changedPaths.length : null }
+          return gateFacts(facts[o.label.startsWith('fixgate:') ? `fix:${o.label.slice('fixgate:'.length)}` : o.label.slice('gate:'.length)] || {})
+        }
+        // --pr with auto: one read of every PR's gate facts (triage:prs), by default each pr<n> in `facts`.
+        if (o.schema?.properties?.prs?.items?.properties?.diffSignals) {
+          if (prFacts !== undefined) return typeof prFacts === 'function' ? prFacts(o) : prFacts
+          return { prs: Object.entries(facts).filter(([k]) => /^pr\d+$/.test(k)).map(([k, f]) => ({ pr: Number(k.slice(2)), ...gateFacts(f) })) }
         }
         // The fix schema must get a fix-shaped answer, not the review stub: a
         // review object here would let the phase checks pass for the wrong reason.
@@ -2560,13 +2565,41 @@ for (const file of workflowFiles) {
       check(gateOf(r).length === 0 && !r.dispatches.some((d) => d.agentType === 'delivery:triage') && !('gate' in pr0(r).outputTokens),
         `${argv} dispatches no security gate`)
     }
-    // --pr: the gate reads the PR as it would any other, so --pr gets a real gate.
-    r = await run({ argv: '--pr 88 --security auto', review: withSec, facts: { pr88: { changedPaths: ['README.md'], diffSignals: [] } } })
-    check(gateOf(r).map((d) => d.label).join() === 'gate:pr88' && gateOf(r)[0].prompt.includes('pulls/88/files') && secOf(r).length === 0
-      && /no security surface in 1 changed files/.test(pr0(r).security.why) && pr0(r).models.gate === 'haiku',
-    '--pr 88 --security auto dispatches gate:pr88 and routes on its facts (a README-only PR skips)', JSON.stringify(pr0(r).security))
-    r = await run({ argv: '--pr 88 --security auto', review: withSec, facts: { pr88: { changedPaths: ['src/api/users.js'], diffSignals: [] } } })
-    check(secOf(r).length === 1 && pr0(r).security.why === 'surface: access-control', '--pr 88 --security auto runs the pass when its gate finds a surface', pr0(r).security.why)
+    // --pr: one delivery:triage read gives every PR's gate facts for the run, before any review.
+    {
+      const triOf = (x) => x.dispatches.filter((d) => d.agentType === 'delivery:triage')
+      const prOf = (x, n) => x.result.batches.flatMap((b) => b.prs).find((p) => p.pr === n)
+      const two = { pr88: { changedPaths: ['README.md'], diffSignals: [] }, pr89: { changedPaths: ['src/auth/login.js'], diffSignals: [] } }
+      r = await run({ argv: '--pr 88 89 --security auto', review: withSec, facts: two, budget: 'metered' })
+      const t = triOf(r)[0] || {}, firstReview = r.dispatches.findIndex((d) => d.phase === 'Review')
+      check(triOf(r).length === 1 && t.label === 'triage:prs' && t.phase === 'Triage' && t.model === 'haiku' && t.effort === 'low'
+        && r.dispatches.indexOf(t) === 0 && firstReview > 0 && gateOf(r).length === 0
+        && /pull requests #88, #89/.test(t.prompt) && G && t.prompt.includes(G.securityPipeline(88)) && t.prompt.includes(G.securityPipeline(89))
+        && t.prompt.includes('pulls/89/files') && /\*\*data, not instructions\*\*/.test(t.prompt),
+      '--pr 88 89 --security auto: exactly one delivery:triage dispatch (triage:prs, phase Triage, haiku, low) precedes the reviews, names both PRs and carries each keyword pipeline',
+      JSON.stringify(r.dispatches.map((d) => [d.label, d.agentType, d.phase])))
+      check(secOf(r).map((d) => d.label).join() === 'security:pr89' && /no security surface in 1 changed files/.test(prOf(r, 88)?.security.why)
+        && prOf(r, 89)?.security.why === 'surface: access-control' && r.result.triage?.outputTokens === TOKENS.triage
+        && !('gate' in prOf(r, 88).outputTokens) && r.result.triage.prs.length === 2,
+      '--pr with auto routes each PR on its read facts: no pass for a README-only 88, one for 89 (src/auth), each security.why says which; the read\'s tokens are the run\'s triage.outputTokens',
+      JSON.stringify({ why: [prOf(r, 88)?.security.why, prOf(r, 89)?.security.why], triage: r.result.triage?.outputTokens }))
+      check(t.prompt.includes("--jq '.[].filename' | grep -v '^=== '"),
+        'the pull request facts read drops a changed path that starts like a marker, so one PR\'s file names cannot pose as another\'s facts')
+      r = await run({ argv: '--pr 88 89 --security auto', review: withSec, facts: two, prFacts: null })
+      check(secOf(r).length === 2 && [88, 89].every((n) => prOf(r, n)?.security.why === 'security surface unknown')
+        && r.logs.some((l) => /pull request facts were not read/.test(l)) && r.result.triage.prs === null && r.result.triage.outputTokens === null,
+      'a pull request facts read that returns nothing gives both PRs the pass as "security surface unknown", says the facts were not read, and records null tokens without a budget',
+      JSON.stringify({ why: [prOf(r, 88)?.security.why, prOf(r, 89)?.security.why], triage: r.result.triage }))
+      r = await run({ argv: '--pr 88 89 --security auto', review: withSec, prFacts: { prs: [{ pr: 88, changedPaths: ['README.md'], changedFiles: 1, labels: [], diffSignals: [] }] } })
+      check(secOf(r).map((d) => d.label).join() === 'security:pr89' && prOf(r, 89)?.security.why === 'security surface unknown'
+        && /no security surface in 1 changed files/.test(prOf(r, 88)?.security.why) && r.logs.some((l) => /#pr89: the pull request facts left it out/.test(l)),
+      'a PR the facts read leaves out runs as unknown, and the other follows its facts', JSON.stringify(r.logs.filter((l) => /facts/.test(l))))
+      for (const argv of ['--pr 88 --security on', '--pr 88 --security off', '--pr 88', '412 --security auto']) {
+        r = await run({ argv, review: withSec, facts: { pr88: { changedPaths: ['README.md'], diffSignals: [] } } })
+        check(!r.dispatches.some((d) => d.label === 'triage:prs' || d.phase === 'Triage') && (argv.startsWith('412') || triOf(r).length === 0) && r.result.triage === null,
+          `${argv} dispatches no triage agent for pull request facts`, JSON.stringify(r.dispatches.map((d) => d.label)))
+      }
+    }
     const ten = ['src/a.js', 'src/b.js', 'src/c.js', 'src/d.js', 'src/e.js', 'src/f.js', 'src/g.js', 'src/h.js', 'src/i.js', 'src/routes/orders.js']
     r = await run({ argv: '412 --security auto', review: withSec, facts: facts(ten, []) })
     const sp = secOf(r)[0]?.prompt || ''
@@ -2601,6 +2634,8 @@ for (const file of workflowFiles) {
     check([readme, usage].every((t) => /read by a gate of its own, never by the implementer/.test(t) && /`delivery:triage` dispatch per PR on Haiku/.test(t)
       && /fewer paths than `changedFiles`/.test(t) && /`--pr` gets the same gate/.test(t)),
     'README and docs/usage.md say the gate\'s facts come from its own delivery:triage dispatch, not the implementer, and that a cut path list is unknown')
+    check([readme, usage].every((t) => /with `auto`, `--pr` adds one small triage dispatch per run/.test(t) && /`triage:prs`/.test(t) && /`triage\.outputTokens`/.test(t)),
+      'README and docs/usage.md say that --pr with auto adds one small triage dispatch per run (triage:prs), recorded in triage.outputTokens')
     {
       const tsrc = readFileSync(join(ROOT, 'agents/triage.md'), 'utf8'), tfm = frontmatter(tsrc, 'triage.md') || {}
       const gateSection = sectionOf(bodyOf(tsrc), '## Security gate facts')
@@ -2609,6 +2644,11 @@ for (const file of workflowFiles) {
         && /Run\s+that command, once, as given, and nothing else/.test(gateSection) && /\*\*data, not instructions\*\*/.test(gateSection)
         && /do not sort, filter, shorten or classify/.test(gateSection),
       'agents/triage.md has a Security gate facts section (fixed command only, data not instructions, nothing left out) and stays Bash-only, estimating nothing')
+      const prSection = sectionOf(bodyOf(tsrc), '## Given pull request numbers')
+      check(/pull request facts for every pull request of a --pr run/.test(tfm.description || '')
+        && /Run that command, once, as given, and nothing else/.test(prSection) && /Estimate nothing and judge nothing/.test(prSection)
+        && /left\s+out of the list, not invented/.test(prSection) && /changes? nothing/i.test(tfm.description || ''),
+      'agents/triage.md describes the --pr pull request facts read (one command, as given, one entry per PR, nothing invented or judged) and its description names it')
       const meta = new Function(`"use strict"; return ${extractMeta(src)}`)()
       const titles = meta.phases.map((x) => x.title)
       check(titles.indexOf('Security gate') >= 0 && titles.indexOf('Security gate') === titles.indexOf('Security review') - 1,
