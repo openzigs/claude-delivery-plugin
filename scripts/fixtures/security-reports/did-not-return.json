@@ -1,0 +1,87 @@
+{
+  "batches": [
+    {
+      "issues": [
+        701
+      ],
+      "description": null,
+      "implementModel": "session model",
+      "implementEffort": "high",
+      "implementEffortWhy": "synthetic",
+      "outputTokens": {
+        "implement": 35000
+      },
+      "reviewMode": "per-pr",
+      "implemented": [],
+      "notImplemented": [],
+      "noPr": [],
+      "prs": [
+        {
+          "issue": 701,
+          "pr": 1701,
+          "reviewScope": "full",
+          "reviewRouting": "5 story points",
+          "security": {
+            "mode": "auto",
+            "ran": true,
+            "why": "surface: access-control",
+            "surface": [
+              "access-control"
+            ],
+            "completed": false,
+            "coverage": null,
+            "findings": null
+          },
+          "review": {
+            "pr": 1701,
+            "recommendation": "Recommendation: merge",
+            "blocking": false,
+            "findings": [],
+            "verification": "synthetic"
+          },
+          "reviewCompleted": true,
+          "blockingFindings": false,
+          "fix": null,
+          "reReview": null,
+          "stillBlocking": null,
+          "models": {
+            "implement": "session model",
+            "gate": "haiku",
+            "security": "session model",
+            "review": "session model"
+          },
+          "effort": {
+            "implement": "high",
+            "gate": "low",
+            "security": "high",
+            "review": "high"
+          },
+          "outputTokens": {
+            "gate": 260,
+            "security": 4000,
+            "review": 9500
+          },
+          "findingCounts": {
+            "review": {
+              "critical": 0,
+              "high": 0,
+              "medium": 0,
+              "low": 1,
+              "nit": 0
+            },
+            "rereview": null,
+            "security": null
+          }
+        }
+      ],
+      "reviewCompleted": true
+    }
+  ],
+  "cheapMode": false,
+  "triage": null,
+  "awaitingOwner": [],
+  "reviewCompleted": true,
+  "merged": false,
+  "suggestedProjectNotes": [],
+  "note": "Synthetic fixture: nothing was merged."
+}

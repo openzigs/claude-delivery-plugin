@@ -50,6 +50,41 @@ export const areaOf = (f) => {
 
 const bump = (o, k, n = 1) => { o[k] = (o[k] || 0) + n }
 const arr = (x) => (Array.isArray(x) ? x : [])
+const isObj = (x) => x !== null && typeof x === 'object'
+// A gate reason names a file count; the count is dropped so the same reason is counted once.
+const reasonOf = (why) => (typeof why === 'string' && why.trim() ? why.replace(/\s+/g, ' ').trim().replace(/\d+/g, '<n>').slice(0, 80) : '(none)')
+
+// The security pass of one PR (--security on or auto), into `s`. A PR whose record says the flag
+// was off, or that has none (a result saved before the flag), is not counted at all.
+function countSecurity(s, sec) {
+  s.prs++
+  if (!sec.ran) { s.gatedOut++; bump(s.outReasons, reasonOf(sec.why)); return }
+  s.gatedIn++
+  bump(s.inReasons, reasonOf(sec.why))
+  for (const c of arr(sec.surface)) if (typeof c === 'string') bump(s.surfaces, c)
+  if (sec.completed !== true) { s.notReturned++; return }
+  s.completed++
+  const found = arr(sec.findings).filter(isObj)
+  if (!found.length && sec.mode === 'auto') s.autoFoundNothing++
+  if (sec.mode === 'auto') s.autoCompleted++
+  // A finding the challenge refuted was blocking when raised: the challenge set it non-blocking.
+  const raised = found.filter((f) => f.blocking === true || f.refuted === true)
+  s.blockingRaised += raised.length
+  s.refuted += raised.filter((f) => f.refuted === true).length
+  const re = sec.recheck
+  if (isObj(re) && re.ran === true) {
+    if (re.completed !== true) { s.recheckNotReturned++; return }
+    const sent = arr(re.closed).filter((c) => isObj(c) && c.blocking === true)
+    s.recheckBlockingSent += sent.length
+    s.recheckNotClosed += sent.filter((c) => c.closed !== true).length
+    s.recheckNewBlocking += arr(re.findings).filter((f) => isObj(f) && f.blocking === true).length
+  }
+}
+const newSecurity = () => ({
+  prs: 0, gatedIn: 0, gatedOut: 0, inReasons: {}, outReasons: {}, surfaces: {}, completed: 0, notReturned: 0,
+  autoCompleted: 0, autoFoundNothing: 0, blockingRaised: 0, refuted: 0,
+  recheckBlockingSent: 0, recheckNotClosed: 0, recheckNewBlocking: 0, recheckNotReturned: 0,
+})
 
 export function summarise(results) {
   const t = {
@@ -58,6 +93,7 @@ export function summarise(results) {
     fixGatesFailed: 0, fixNotPushed: 0, fixChanged: 0, fixDeclined: 0, withheldFromFix: 0, suppressed: 0,
     findings: 0, severity: {}, blockingClass: {}, stillBlockingClass: {}, blockingArea: {}, notes: {},
   }
+  const security = newSecurity()
   for (const data of results) {
     if (!data || !Array.isArray(data.batches)) continue
     t.runs++
@@ -68,6 +104,8 @@ export function summarise(results) {
       for (const p of arr(b?.prs)) {
         if (!p || p.sameReviewAs != null) continue
         t.prs++
+        // Before the review check: the pass ran before the review, whether or not the review returned.
+        if (isObj(p.security) && (p.security.mode === 'on' || p.security.mode === 'auto')) countSecurity(security, p.security)
         if (p.reviewCompleted === false) { t.reviewDidNotReturn++; continue }
         if (p.reviewScope === 'light') t.lightReviews++
         if (/^no story points/.test(p.reviewRouting || '')) t.noStoryPoints++
@@ -98,6 +136,8 @@ export function summarise(results) {
       if (typeof n === 'string' && n.trim()) bump(t.notes, n.trim().replace(/\s+/g, ' ').slice(0, 500))
     }
   }
+  // Only results with a security pass get the block, so an older result reports exactly as before.
+  if (security.prs) t.security = { ...security, surviving: security.blockingRaised - security.refuted }
   return t
 }
 
@@ -133,6 +173,13 @@ export function suggestions(t) {
   }
   if (t.fixCycles >= 10 && share(t.fixNotPushed + t.fixGatesFailed, t.fixCycles) > 0.1) {
     out.push(`${t.fixNotPushed} fixes were not pushed and ${t.fixGatesFailed} failed their gates, of ${t.fixCycles}. Check the gate commands the project documents actually run for a dispatched agent.`)
+  }
+  const s = t.security
+  if (s && s.autoCompleted >= 5 && share(s.autoFoundNothing, s.autoCompleted) > 0.5) {
+    out.push(`${pct(s.autoFoundNothing, s.autoCompleted)} of the security passes --security auto routed found nothing (${s.autoFoundNothing} of ${s.autoCompleted}): the gate is wider than this project needs. Read the "why gated in" line before narrowing it.`)
+  }
+  if (s && s.blockingRaised >= 4 && share(s.refuted, s.blockingRaised) > 0.5) {
+    out.push(`${pct(s.refuted, s.blockingRaised)} of blocking security findings were refuted by the challenge (${s.refuted} of ${s.blockingRaised}): the attack pass over-reports here, and the challenge is what keeps those findings out of the fix.`)
   }
   const area = Object.entries(t.blockingArea).filter(([k]) => k !== '(general)').sort((a, b) => b[1] - a[1])[0]
   if (area && blockers >= 10 && share(area[1], blockers) > 0.4) {
@@ -170,6 +217,21 @@ export function render(t, { notes = true } = {}) {
     `still blocking ${still}, by class: ${line(t.stillBlockingClass, still)}`,
     `blocking findings by area: ${ranked(t.blockingArea).slice(0, 8).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`,
   ]
+  const sec = t.security
+  if (sec) {
+    out.push(
+      '',
+      'security pass (--security on or auto)',
+      `  gated in / out                  ${sec.gatedIn} / ${sec.gatedOut} of ${sec.prs} PRs`,
+      `  why gated in                    ${line(sec.inReasons)}`,
+      `  why gated out                   ${line(sec.outReasons)}`,
+      `  surfaces by category            ${line(sec.surfaces)}`,
+      `  blocking security findings      ${sec.blockingRaised} raised, ${sec.refuted} refuted by the challenge, ${sec.surviving} surviving`,
+      `  not closed at re-check          ${sec.recheckNotClosed} of ${sec.recheckBlockingSent} blocking findings sent to a fix; ${sec.recheckNewBlocking} new blocking`,
+      `  auto passes that found nothing  ${sec.autoFoundNothing} of ${sec.autoCompleted}`,
+      `  did not return                  ${sec.notReturned} security ${sec.notReturned === 1 ? 'pass' : 'passes'}, ${sec.recheckNotReturned} ${sec.recheckNotReturned === 1 ? 're-check' : 're-checks'} (not counted as finding nothing)`,
+    )
+  }
   const s = suggestions(t)
   out.push('', 'what this suggests')
   out.push(...(s.length ? s.map((x) => `  - ${x}`) : ['  nothing crosses a threshold (or there are too few runs to say)']))

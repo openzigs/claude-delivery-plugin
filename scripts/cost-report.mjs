@@ -112,6 +112,10 @@ export function unwrap(data) {
   return withTime(runId === undefined ? { data: inner } : { data: inner, runId }, timeOf(data) ?? timeOf(inner))
 }
 
+const lost = (rec) => rec !== null && typeof rec === 'object' && rec.ran === true && rec.completed === false
+// The phases whose findings are security findings, by the key of their findingCounts.
+const SECURITY_COUNTED = [['Security review', 'security'], ['Security re-check', 'securityRecheck']]
+
 function orchestrateRows(data) {
   const rows = []
   data.batches.forEach((b, i) => {
@@ -142,12 +146,16 @@ function orchestrateRows(data) {
     }
     for (const p of prs) {
       const notReturned = p?.reviewCompleted === false
+      // A security pass, or a re-check, that was routed and did not return: flagged like a review
+      // that did not return, and its findings are not available rather than zero.
+      const secLost = { security: lost(p?.security), securityRecheck: lost(p?.security?.recheck) }
       for (const [phase, key] of ORCHESTRATE_PHASES) {
         // Review always ran for a PR entry; fix and re-review only when recorded.
         const ran = key === 'review' || [p?.outputTokens, p?.effort, p?.models].some((o) => o && typeof o === 'object' && key in o)
         if (!ran) continue
-        const findings = key === 'fix' || (notReturned && key !== 'security') ? NA : cell(p?.findingCounts, key, isCounts)
+        const findings = key === 'fix' || (notReturned && key !== 'security') || secLost[key] ? NA : cell(p?.findingCounts, key, isCounts)
         rows.push({
+          ...(secLost[key] ? { securityDidNotReturn: true } : {}),
           batch, issue: cell(p, 'issue', isNum), pr: cell(p, 'pr', isNum), phase,
           outputTokens: cell(p?.outputTokens, key, isNum),
           effort: cell(p?.effort, key, isStr),
@@ -222,6 +230,19 @@ export function summarise(results, opts = {}) {
   const reviewsCounted = { review: 0, rereview: 0 }
   let reviewsNotReturned = 0
   let suppressedFindings = null
+  // Only a result with a security pass gets these totals, so an older result reports as before.
+  const secRows = runs.flatMap((run) => run.rows).filter((r) => SECURITY_COUNTED.some(([phase]) => phase === r.phase))
+  const security = secRows.length
+    ? Object.fromEntries(['findingCounts', 'passesCounted', 'passesNotReturned'].map((k) => [k, Object.fromEntries(SECURITY_COUNTED.map(([, key]) => [key, k === 'findingCounts' ? zero() : 0]))]))
+    : null
+  for (const r of secRows) {
+    const [, key] = SECURITY_COUNTED.find(([phase]) => phase === r.phase)
+    if (r.securityDidNotReturn) security.passesNotReturned[key]++
+    else if (isCounts(r.findings)) {
+      security.passesCounted[key]++
+      for (const s of SEVERITIES) security.findingCounts[key][s] += r.findings[s]
+    }
+  }
   for (const run of runs) {
     for (const r of run.rows) {
       if (isNum(r.suppressed)) suppressedFindings = (suppressedFindings ?? 0) + r.suppressed
@@ -259,6 +280,7 @@ export function summarise(results, opts = {}) {
       reviewsCounted,
       reviewsNotReturned,
       suppressedFindings,
+      ...(security ? { security } : {}),
     },
     trend: { order, untimed: runs.filter((r) => !isNum(r.startTime)).length, includeConcurrent, excluded, phases },
     ...(since !== null || last !== null ? { filter: { found } } : {}),
@@ -296,7 +318,7 @@ export function render(report, opts = {}) {
       out.push(table(['batch', 'issue', 'pr', 'phase', 'outputTokens', 'effort', 'model', 'findings', 'note'],
         run.rows.map((r) => [String(r.batch), ref(r.issue, '#'), ref(r.pr, '#'), r.phase, fmtNum(r.outputTokens),
           fmtCell(r.effort), fmtCell(r.model), fmtCell(r.findings),
-          [r.reviewDidNotReturn ? 'REVIEW DID NOT RETURN' : '', isNum(r.suppressed) && r.suppressed ? `${r.suppressed} suppressed` : '',
+          [r.reviewDidNotReturn ? 'REVIEW DID NOT RETURN' : '', r.securityDidNotReturn ? `${r.phase.toUpperCase()} DID NOT RETURN` : '', isNum(r.suppressed) && r.suppressed ? `${r.suppressed} suppressed` : '',
             r.inBatch ? 'in batch review' : '', isStr(r.effortWhy) ? `effort: ${r.effortWhy}` : '']
             .filter(Boolean).join('; ')])))
     } else {
@@ -322,6 +344,14 @@ export function render(report, opts = {}) {
   out.push(`  findings review   ${fmtCounts(t.findingCounts.review)} over ${plural(t.reviewsCounted.review, 'review')}` +
     (t.reviewsNotReturned ? ` (${plural(t.reviewsNotReturned, 'review')} did not return, not counted)` : ''))
   out.push(`  findings rereview ${fmtCounts(t.findingCounts.rereview)} over ${plural(t.reviewsCounted.rereview, 're-review')}`)
+  if (t.security) {
+    const passes = (n, key) => `${n} security ${key === 'security' ? (n === 1 ? 'pass' : 'passes') : (n === 1 ? 're-check' : 're-checks')}`
+    for (const [label, key] of [['security', 'security'], ['recheck ', 'securityRecheck']]) {
+      const n = t.security.passesNotReturned[key]
+      out.push(`  findings ${label} ${fmtCounts(t.security.findingCounts[key])} over ${passes(t.security.passesCounted[key], key)}` +
+        (n ? ` (${passes(n, key)} did not return, not counted)` : ''))
+    }
+  }
   if (t.suppressedFindings !== null) out.push(`  suppressed        ${plural(t.suppressedFindings, 'low-confidence non-blocking finding')}`)
   out.push('')
 

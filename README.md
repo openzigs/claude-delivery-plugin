@@ -720,6 +720,18 @@ To fork an agent, override one for a single project or add your own workflow, se
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
 
+### What changed in 0.18.0
+
+- **The security phases in `/delivery:cost-report` and `/delivery:retro`.** A security pass that
+  was routed and returned nothing prints `SECURITY REVIEW DID NOT RETURN` (or `SECURITY RE-CHECK
+  DID NOT RETURN`) with findings `n/a`, and the totals gain `findings security` and
+  `findings recheck` lines. The retro report gains a *security pass* block: PRs gated in and out
+  with the reasons counted, surfaces by category, blocking security findings raised, refuted and
+  surviving, findings still open at the re-check, and passes that did not return. It also has two
+  suggestion lines, one for a gate wider than the project needs and one for a challenge that
+  refutes most findings. `--json` carries the same fields. A result saved before these fields
+  existed reports byte for byte as before.
+
 ### What changed in 0.16.0
 
 - **The security re-check.** With `--security on` or `auto`, after a fix, `delivery:security-review`

@@ -1,0 +1,133 @@
+{
+  "batches": [
+    {
+      "issues": [
+        601,
+        602
+      ],
+      "description": null,
+      "implementModel": "session model",
+      "implementEffort": "high",
+      "implementEffortWhy": "synthetic",
+      "outputTokens": {
+        "implement": 30000
+      },
+      "reviewMode": "per-pr",
+      "implemented": [],
+      "notImplemented": [],
+      "noPr": [],
+      "prs": [
+        {
+          "issue": 601,
+          "pr": 1601,
+          "reviewScope": "full",
+          "reviewRouting": "3 story points",
+          "security": {
+            "mode": "auto",
+            "ran": false,
+            "why": "no security surface in 3 changed files",
+            "surface": [],
+            "completed": null,
+            "coverage": null,
+            "findings": null
+          },
+          "review": {
+            "pr": 1601,
+            "recommendation": "Recommendation: merge",
+            "blocking": false,
+            "findings": [],
+            "verification": "synthetic"
+          },
+          "reviewCompleted": true,
+          "blockingFindings": false,
+          "fix": null,
+          "reReview": null,
+          "stillBlocking": null,
+          "models": {
+            "implement": "session model",
+            "gate": "haiku",
+            "review": "session model"
+          },
+          "effort": {
+            "implement": "high",
+            "gate": "low",
+            "review": "high"
+          },
+          "outputTokens": {
+            "gate": 250,
+            "review": 8000
+          },
+          "findingCounts": {
+            "review": {
+              "critical": 0,
+              "high": 0,
+              "medium": 0,
+              "low": 0,
+              "nit": 0
+            },
+            "rereview": null
+          }
+        },
+        {
+          "issue": 602,
+          "pr": 1602,
+          "reviewScope": "full",
+          "reviewRouting": "3 story points",
+          "security": {
+            "mode": "auto",
+            "ran": false,
+            "why": "no security surface in 1 changed files",
+            "surface": [],
+            "completed": null,
+            "coverage": null,
+            "findings": null
+          },
+          "review": {
+            "pr": 1602,
+            "recommendation": "Recommendation: merge",
+            "blocking": false,
+            "findings": [],
+            "verification": "synthetic"
+          },
+          "reviewCompleted": true,
+          "blockingFindings": false,
+          "fix": null,
+          "reReview": null,
+          "stillBlocking": null,
+          "models": {
+            "implement": "session model",
+            "gate": "haiku",
+            "review": "session model"
+          },
+          "effort": {
+            "implement": "high",
+            "gate": "low",
+            "review": "high"
+          },
+          "outputTokens": {
+            "gate": 240,
+            "review": 7000
+          },
+          "findingCounts": {
+            "review": {
+              "critical": 0,
+              "high": 0,
+              "medium": 0,
+              "low": 0,
+              "nit": 0
+            },
+            "rereview": null
+          }
+        }
+      ],
+      "reviewCompleted": true
+    }
+  ],
+  "cheapMode": false,
+  "triage": null,
+  "awaitingOwner": [],
+  "reviewCompleted": true,
+  "merged": false,
+  "suggestedProjectNotes": [],
+  "note": "Synthetic fixture: nothing was merged."
+}
