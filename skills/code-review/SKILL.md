@@ -87,6 +87,9 @@ so in its "Scope of this review" section.
 
 **Goal:** Identify security vulnerabilities before they reach production.
 
+**If the dispatch says a security pass ran,** it sets this step's depth; publish that pass's
+findings under `### Security pass`, as it lists them.
+
 Scan all changed files for these OWASP Top 10 categories:
 
 | OWASP Category | What to Look For |
@@ -180,8 +183,8 @@ In `${CLAUDE_PLUGIN_ROOT}/skills/code-review/FULL_REVIEW_STEPS.md`.
 
 ### Step 9: Publish the Review
 
-Publish with the `gh` CLI. The mechanics below are not incidental — each one corresponds to a
-failure mode that silently publishes the wrong thing, or nothing.
+Publish with the `gh` CLI. Each mechanic below prevents a failure that silently publishes the
+wrong thing, or nothing.
 
 **1. Build the payload as a file, at a fresh, PR-unique path.**
 
@@ -215,10 +218,9 @@ jq '{event, body_len: (.body|length), comments: (.comments|length), first: (.com
 gh api -X POST "repos/$REPO/pulls/{PR_NUMBER}/reviews" --input "$PAYLOAD"
 ```
 
-A reused scratch file from an earlier session publishes a *previous PR's* inline comments against
-this PR. It surfaces as repeated `422 Path could not be resolved`, one per *stale* comment, which
-reads like a line-number bug in your own payload. A fresh `mktemp -d` path plus the `jq` read-back
-rules it out.
+A reused scratch file publishes a *previous PR's* inline comments on this one, as repeated `422
+Path could not be resolved` that reads like a line-number bug. A fresh `mktemp -d` path plus the
+`jq` read-back rules it out.
 
 **3. Publish `"event": "COMMENT"` with a `Recommendation:` line — always.**
 
@@ -237,9 +239,8 @@ APPROVE, REQUEST_CHANGES or "Verdict:" anywhere**, and do not work around the 42
 a different event — writing an approval into a COMMENT defeats the control rather than
 satisfying it.
 
-**4. An empty-looking review and a clean one must not read the same.** "No inline comments" is
-ambiguous — it reads identically whether you found nothing, ran out of budget, or failed to attach
-the comments. If the review is genuinely clean, say what was examined and what was checked for. If
+**4. An empty-looking review and a clean one must not read the same.** "No inline comments" reads
+the same whether you found nothing, ran out of budget, or failed to attach them. If the review is genuinely clean, say what was examined and what was checked for. If
 it is truncated or partial, say that instead. Never publish a review whose emptiness is unexplained.
 
 **What makes a finding blocking** (→ `do not merge`): failing CI; a security finding that the
@@ -271,6 +272,8 @@ Recommendation: {merge | merge with follow-ups | do not merge} — {N blocking f
 |----------|-------|---------|
 | Critical | 0 | — |
 | High | 1 | XSS in UserInput.tsx:42 |
+
+### Security pass (if one ran)
 
 ### Code Quality: {GOOD|NEEDS WORK}
 - Naming: good

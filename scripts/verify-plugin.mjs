@@ -2199,6 +2199,94 @@ for (const file of workflowFiles) {
     'README and docs/usage.md describe the challenge, what refuted means, that a refuted finding stays visible, and its result fields')
   }
 
+  // --- The code review publishes the security findings (the security agents write nothing) and,
+  // only when the pass returned and read the whole diff, narrows its own Step 4.
+  {
+    const NARROW = 'In Step 4, do not repeat the category sweep'
+    const FULL4 = 'Step 4 runs in full'
+    const S1 = { severity: 'high', location: 'src/a.js:10', summary: 'PUB-ONE sql from req.query', blocking: true, confidence: 80,
+      exploit: 'PUB-EXPLOIT-ONE GET /?q=1 or 1=1', category: 'injection' }
+    const S2 = { severity: 'medium', location: 'src/b.js:4', summary: 'PUB-TWO verbose error', blocking: false, confidence: 90,
+      exploit: 'PUB-EXPLOIT-TWO', category: 'other' }
+    const ans = (findings, coverage = 'diff') => ({ findings, coverage, headSha: 'abc1234' })
+    // The attack agent's answer by label (security:412 ...), the challenge's, and the review's.
+    const stub = (sec, verdicts = { verdicts: [] }, rev = CLEAN_REVIEW) => (o) => (o.agentType === 'delivery:security-review'
+      ? (typeof sec === 'function' ? sec(o) : sec)
+      : o.agentType === 'delivery:security-challenge' ? verdicts : typeof rev === 'function' ? rev(o) : rev)
+    const rvOf = (x, label = 'review:412') => x.dispatches.find((d) => d.label === label)?.prompt || ''
+    const base = rvOf(await run({ argv: '412' }))
+    const offP = rvOf(await run({ argv: '412 --security off' }))
+    const autoSkip = rvOf(await run({ argv: '412 --security auto', review: stub(ans([])), facts: { 412: { changedPaths: ['src/cart/total.js'], diffSignals: [] } } }))
+    check(base && offP === base && autoSkip === base && !/Security pass|Step 4/.test(base),
+      'with no pass routed (off, or auto with no surface) the review prompt is identical to the one without --security')
+    r = await run({ argv: '412 --security on', review: stub(ans([S1, S2])) })
+    let p = rvOf(r)
+    check(p.includes(NARROW) && !p.includes(FULL4) && ['src/a.js:10', 'PUB-ONE sql from req.query', 'src/b.js:4', 'PUB-TWO verbose error', '[blocking] high', '[non-blocking] medium',
+      '`### Security pass`', 'without re-verifying them', 'do not return them in your own structured findings', 'protected or ignored paths still apply'].every((t) => p.includes(t))
+      && !p.includes('PUB-EXPLOIT'),
+    'a pass that returned with coverage diff: the review prompt lists every finding\'s status, severity, location and summary, no exploit, says to publish them under ### Security pass, and narrows Step 4',
+    p.slice(0, 900))
+    r = await run({ argv: '412 --security on', review: stub(null) })
+    p = rvOf(r)
+    check(!p.includes(NARROW) && p.includes(FULL4) && /did not complete/.test(p), 'a pass that returned nothing: no narrowing, and the prompt says Step 4 runs in full', p.slice(0, 400))
+    r = await run({ argv: '412 --security on', review: stub(ans([S1, S2], 'partial')) })
+    p = rvOf(r)
+    check(!p.includes(NARROW) && p.includes(FULL4) && p.includes('PUB-ONE') && p.includes('PUB-TWO') && p.includes('`### Security pass`'),
+      'coverage partial: the findings are listed for publishing, and Step 4 runs in full', p.slice(0, 600))
+    r = await run({ argv: '412 --security on', review: stub(ans([S1, { ...S1, location: 'src/z.js:2', summary: 'PUB-THREE' }]), { verdicts: [{ index: 1, verdict: 'refuted', evidence: 'src/a.js:10 binds q as a parameter' }] }) })
+    p = rvOf(r)
+    check(p.includes('[refuted: src/a.js:10 binds q as a parameter] high src/a.js:10: PUB-ONE') && p.includes('[blocking] high src/z.js:2: PUB-THREE'),
+      'a refuted finding reaches the review prompt with the word refuted and its evidence', p.slice(0, 800))
+    // --batch-review: each PR's section under its own number, narrowed per PR.
+    const perPr = (o) => (o.label.startsWith('review:batch:') ? { reviews: [1412, 1413, 1415].map((pr) => ({ ...CLEAN_REVIEW, pr })) } : CLEAN_REVIEW)
+    const bySec = (o) => ({ 'security:412': ans([S1]), 'security:413': ans([{ ...S2, summary: 'PUB-413' }], 'partial'), 'security:415': null })[o.label]
+    r = await run({ argv: '412 413 415 --batch-review --security on', review: stub(bySec, { verdicts: [] }, perPr) })
+    const bp = r.dispatches.find((d) => d.label?.startsWith('review:batch:'))?.prompt || ''
+    const part = (pr) => (bp.split(`Security pass for PR #${pr} `)[1] || '').split('Security pass for PR #')[0]
+    check(part(1412).includes('PUB-ONE') && part(1412).includes(NARROW) && part(1413).includes('PUB-413') && part(1413).includes(FULL4) && !part(1413).includes(NARROW)
+      && /did not complete/.test(part(1415)) && !part(1415).includes(NARROW) && !bp.includes('PUB-EXPLOIT'),
+    'with --batch-review the one batch prompt carries each PR\'s security section under its number, narrowed only for the PR whose pass read the whole diff', bp.slice(0, 1200))
+    r = await run({ argv: '412 413 415 --batch-review' , review: perPr })
+    check(!/Security pass/.test(r.dispatches.find((d) => d.label?.startsWith('review:batch:'))?.prompt || 'Security pass'), 'with no --security the batch prompt has no security section')
+    // The review returns a security finding anyway: counted once, as the security pass's.
+    const echo = { ...CLEAN_REVIEW, findings: [...CLEAN_REVIEW.findings, { severity: 'high', location: 'src/a.js:10', summary: 'echo of PUB-ONE', blocking: true, confidence: 90 }] }
+    r = await run({ argv: '412 --security on', review: stub(ans([S1]), { verdicts: [] }, echo) })
+    const fx = r.dispatches.find((d) => d.label === 'fix:412')?.prompt || ''
+    check(pr0(r).review.findings.length === 1 && pr0(r).findingCounts.review.high === 0 && pr0(r).findingCounts.security.high === 1
+      && !fx.includes('echo of PUB-ONE') && fx.includes('PUB-ONE') && r.logs.some((l) => /#412: 1 review finding\(s\) repeat a security finding's location/.test(l)),
+    'a review finding at a security finding\'s location is counted once, as the security pass\'s, in the review, findingCounts and the fix prompt',
+    JSON.stringify({ review: pr0(r).review.findings, counts: pr0(r).findingCounts }))
+    // ...unless the review blocks there and the security record does not: the review's blocker stays.
+    r = await run({ argv: '412 --security on', review: stub(ans([S2]), { verdicts: [] }, { ...CLEAN_REVIEW, findings: [{ severity: 'high', location: 'src/b.js:4', summary: 'REVIEW-OWN-BLOCKER', blocking: true, confidence: 90 }] }) })
+    check(pr0(r).review.findings.length === 1 && pr0(r).blockingFindings === true && (r.dispatches.find((d) => d.label === 'fix:412')?.prompt || '').includes('REVIEW-OWN-BLOCKER'),
+      'a blocking review finding at a non-blocking security finding\'s location is kept')
+    // A security finding that is not counted absorbs nothing: the review's finding at its location stays.
+    const sameAt = (loc, f, extra = {}) => ({ ...CLEAN_REVIEW, blocking: true, findings: [f, { severity: 'high', location: 'src/y.js:1', summary: 'OTHER-BLOCKER', blocking: true, confidence: 90 }], ...extra })
+    const fxOf = (x) => x.dispatches.find((d) => d.label === 'fix:412')?.prompt || ''
+    r = await run({ argv: '412 --security on', review: stub(ans([S1]), { verdicts: [{ index: 1, verdict: 'refuted', evidence: 'src/a.js:10 binds q as a parameter' }] }, sameAt('', { severity: 'high', location: 'src/a.js:10', summary: 'REVIEW-NONBLOCKING-HIGH', blocking: false, confidence: 90 })) })
+    check(pr0(r).review.findings.some((f) => f.summary === 'REVIEW-NONBLOCKING-HIGH') && fxOf(r).includes('REVIEW-NONBLOCKING-HIGH'),
+      'a review finding at the location of a refuted security finding is kept, and reaches the fix', JSON.stringify(pr0(r).review.findings))
+    r = await run({ argv: '412 --security on', review: stub(ans([{ ...S2, blocking: false, severity: 'low', confidence: 20 }]), { verdicts: [] }, sameAt('', { severity: 'medium', location: 'src/b.js:4', summary: 'REVIEW-MEDIUM-90', blocking: false, confidence: 90 })) })
+    check(pr0(r).review.findings.some((f) => f.summary === 'REVIEW-MEDIUM-90') && fxOf(r).includes('REVIEW-MEDIUM-90'),
+      'a review finding at the location of a low-confidence security finding is kept, and reaches the fix', JSON.stringify(pr0(r).review.findings))
+    r = await run({ argv: '412 --security on', review: stub(ans([{ ...S2, blocking: true, severity: 'low' }]), { verdicts: [] }, { ...CLEAN_REVIEW, blocking: true, findings: [{ severity: 'high', location: 'src/b.js:4', summary: 'REVIEW-OWNER-BLOCKER', blocking: true, confidence: 90, resolvableBy: 'owner' }] }) })
+    check(pr0(r).review.findings.length === 1 && pr0(r).findingCounts.review.high === 1 && JSON.stringify(pr0(r).awaiting) === '["owner"]',
+      'an owner-resolvable blocking review finding at a blocking low security finding is kept and still awaits the owner', JSON.stringify({ review: pr0(r).review.findings, counts: pr0(r).findingCounts, awaiting: pr0(r).awaiting }))
+    // A light review with a security pass keeps its escalation sentence.
+    r = await run({ argv: '412 --security on', review: stub(ans([S1])), facts: { 412: SMALL_ISSUE } })
+    p = rvOf(r)
+    check(/Review scope: LIGHT/.test(p) && p.includes('If the diff touches authentication, authorisation, secrets, payments,\ndata migration or anything destructive, do the full review procedure instead') && p.includes(NARROW),
+      'a light review with a security pass still carries the sentence that escalates to the full procedure', p.slice(0, 900))
+    const skill = readFileSync(join(ROOT, 'skills/code-review/SKILL.md'), 'utf8')
+    const step4 = skill.slice(skill.indexOf('### Step 4'), skill.indexOf('### Step 5'))
+    check(/If the dispatch says a security pass ran,\*\* it sets this step.s depth/.test(step4) && /`### Security pass`/.test(step4) && /^### Security pass \(if one ran\)$/m.test(skill),
+      'code-review Step 4 follows the dispatch on its depth when a security pass ran, and the body template has a ### Security pass section')
+    const readme = readFileSync(join(ROOT, 'README.md'), 'utf8'), usage = readFileSync(join(ROOT, 'docs/usage.md'), 'utf8')
+    check([readme, usage].every((t) => /code review publishes the security findings/.test(t) && /narrows its Step 4/.test(t) && /`coverage: diff`/.test(t)
+      && /saving is unmeasured/.test(t)),
+    'README and docs/usage.md say the code review publishes the security findings, when Step 4 is narrowed, and that the saving is unmeasured')
+  }
+
   // --- --security auto: a deterministic surface gate. The constants and pure functions are the
   // workflow's own, evaluated from its <security-surface> block, never a copy.
   {
