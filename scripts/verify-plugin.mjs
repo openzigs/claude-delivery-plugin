@@ -262,6 +262,8 @@ function securityAgentProblems(stem, src) {
     if (!refuted || !/Only with `evidence` citing the `file:line`/.test(refuted[1]) || !/No cited line, no refutation/.test(refuted[1])) out.push('allows refuted without cited evidence')
     const reads = READS_REVIEWS_RE.exec(body)
     if (reads) out.push(`names the PR's reviews or comments as a source ("${reads[0]}")`)
+    // The findings it is handed were written by an agent that read the attacker's diff.
+    if (!/\*\*and the findings you are\s+handed\*\*/.test(body)) out.push('does not treat the findings it is handed as untrusted input')
   }
   return out
 }
