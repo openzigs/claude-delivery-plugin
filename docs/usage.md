@@ -27,6 +27,7 @@ If you want a phase to definitely happen, run the workflow.
 /delivery:orchestrate <issue...> --small-model sonnet|inherit|haiku  (the small tier's model, whole run)
 /delivery:orchestrate <issue...> --small-effort medium|high          (the small-tier implementer's effort, whole run; unmeasured)
 /delivery:orchestrate <issue> <issue> --batch-review   (experimental: one review per batch, whole run)
+/delivery:orchestrate <issue...> --security on|off     (an attack pass per PR before its review, whole run; default off, unmeasured)
 /delivery:orchestrate <a description of what you want done>
 /delivery:orchestrate                                  (uses what you described in conversation)
 ```
@@ -36,6 +37,7 @@ If you want a phase to definitely happen, run the workflow.
 | Phase | Agent | Notes |
 |---|---|---|
 | Implement | `delivery:code-issue` | TDD, coverage, branch, PR, CI watch — for each issue in the batch, in order. Also reports each issue's story points and labels and each PR's diff size as structured output |
+| Security review | `delivery:security-review` | Only with `--security on`: one attack pass per PR, before its review (and before a `--batch-review` batch review). Read-only. Its findings, each with an `exploit`, join the review's findings, so a blocking one alone starts a fix |
 | Review | `delivery:code-review` | Independent read of each PR; publishes inline comments, and returns its findings as structured output with a `blocking` flag. **Light** or **full** scope depending on the change's risk (below) |
 | Fix | `delivery:code-issue` | Only if the review flagged a blocking finding. Returns structured output: each finding `changed` (with its test), each `declined` (with the reason), and whether the `gates` passed and the fix is pushed |
 | Re-review | `delivery:code-review` | Cycle 2 of a maximum 2 |
@@ -109,8 +111,10 @@ rather than assumed:
 | `models` | each PR | The model of each phase that ran (`session model` when inherited) |
 | `effort` | each PR | The effort passed to each phase that ran: `implement`, `review`, and `fix` / `rereview` when they ran. Always `high` or `medium`; results from before 0.8.0 show `inherit` where no effort was set |
 | `implementEffort`, `implementEffortWhy` | each batch | The effort the batch's implementer ran at, and why: the small tier with or without `--small-effort`, or not the small tier. Recorded even when no PR was opened. The cost-report shows both on the Implement row |
-| `outputTokens` | each PR: `review`, `fix`, `rereview`; each batch: `implement` | Output tokens per phase, as the difference in `budget.spent()` around that agent call. `null` when the runtime provides no `budget` |
-| `findingCounts` | each PR | `{ review, rereview }`, each a count per severity (`critical`, `high`, `medium`, `low`, `nit`) from the review's structured output, after low-confidence findings are dropped. `rereview` is `null` when no re-review ran |
+| `outputTokens` | each PR: `security` (only when the pass ran), `review`, `fix`, `rereview`; each batch: `implement` | Output tokens per phase, as the difference in `budget.spent()` around that agent call. `null` when the runtime provides no `budget` |
+| `findingCounts` | each PR | `{ review, rereview }`, each a count per severity (`critical`, `high`, `medium`, `low`, `nit`) from the review's structured output, after low-confidence findings are dropped. `rereview` is `null` when no re-review ran. With `--security on`, also `security`: the pass's findings per severity, or `null` (never zeros) when the pass did not return |
+| `security` | each PR | `{ mode, ran, why, completed, coverage, findings }`. `completed: false` means the pass was routed and returned nothing: that PR has **not** been security-reviewed. `coverage` is `diff` or `partial` (then `notRead` lists what it skipped). `models.security` and `effort.security` (session model, `high`) are recorded when it ran |
+| `securityCompleted` | the run | `true` when every security pass that was routed returned, `false` when one did not, `null` when none was routed |
 | `suppressedFindings` | each PR | How many non-blocking findings the review and re-review rated below confidence 50 and the workflow dropped before the fix pass. A blocking finding is never dropped, whatever its confidence. The cost-report shows it on the PR's Review row and in its totals |
 
 **Suggested project notes.** The run's result also carries `suggestedProjectNotes`: every
@@ -220,6 +224,7 @@ its `next` field.
 | `--triage` | The same Haiku dispatch for the issues you named: a batch whose every issue is ≤ 2 points is implemented on the small tier without `--points`; closed issues are left out; an open PR and an owner-only criterion are reported | An earlier sizing agent cost more than it saved. On 1,589 real PRs 56% had no points line and 97% of implementers ran on the session model, so it may pay now; a replay has to show it |
 | `--per-issue` | One implementer per issue of a batch, in turn, each told the branches of the earlier ones | A real implementer's context reaches a median 385k tokens by the end of one issue and every later turn re-reads it, so a shared context looks dearer than a fresh start. That is an inference from single-issue runs, not a comparison |
 | `--e2e` | `delivery:e2e-test` writes Playwright specs for each PR whose issue carries a UI label, before its review | It needs a Playwright setup in the project and adds an agent per UI PR |
+| `--security on` | `delivery:security-review` attacks each PR's diff before its review, on the session model at `high` effort, and its findings join the review's in the fix loop. It reads the diff with `gh` and writes nothing. `--security off` is the same as no flag | Unmeasured: it adds an agent per PR, and no eval has yet shown what it finds that the review's own security step misses |
 
 To compare one of them on your own repository, run a ref twice with
 `bench-run.mjs --orchestrate-args "--per-issue"` (see [benchmarks](benchmarks.md)).

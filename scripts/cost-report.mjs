@@ -52,7 +52,8 @@ export const CAVEAT =
 
 const NA = 'n/a'
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'nit']
-const ORCHESTRATE_PHASES = [['Review', 'review'], ['Fix', 'fix'], ['Re-review', 'rereview']]
+// Security review (--security) is listed only for a PR whose pass ran: it has a key of its own.
+const ORCHESTRATE_PHASES = [['Security review', 'security'], ['Review', 'review'], ['Fix', 'fix'], ['Re-review', 'rereview']]
 
 // A present-but-null field is "not measured" (null); an absent one is n/a.
 const cell = (obj, key, ok) => {
@@ -143,7 +144,7 @@ function orchestrateRows(data) {
         // Review always ran for a PR entry; fix and re-review only when recorded.
         const ran = key === 'review' || [p?.outputTokens, p?.effort, p?.models].some((o) => o && typeof o === 'object' && key in o)
         if (!ran) continue
-        const findings = key === 'fix' || notReturned ? NA : cell(p?.findingCounts, key, isCounts)
+        const findings = key === 'fix' || (notReturned && key !== 'security') ? NA : cell(p?.findingCounts, key, isCounts)
         rows.push({
           batch, issue: cell(p, 'issue', isNum), pr: cell(p, 'pr', isNum), phase,
           outputTokens: cell(p?.outputTokens, key, isNum),
