@@ -42,6 +42,7 @@ If you want a phase to definitely happen, run the workflow.
 | Security challenge | `delivery:security-challenge` | Only when the security review returned a blocking finding: one read-only dispatch per PR on Sonnet at `high` effort tries to disprove each blocking finding from the code; one it refutes on a cited `file:line` stops blocking (below) |
 | Review | `delivery:code-review` | Independent read of each PR; publishes inline comments, and returns its findings as structured output with a `blocking` flag. **Light** or **full** scope depending on the change's risk (below) |
 | Fix | `delivery:code-issue` | Only if the review flagged a blocking finding. Returns structured output: each finding `changed` (with its test), each `declined` (with the reason), and whether the `gates` passed and the fix is pushed |
+| Security re-check | `delivery:security-review` | Only with `--security on` or `auto`, after a fix that was sent a blocking security finding, or whose own diff shows a security surface: one attack on the fix's diff alone (below) |
 | Re-review | `delivery:code-review` | Cycle 2 of a maximum 2 |
 
 **Every PR is reviewed, and nothing merges.** A batch shares one implementer, never one
@@ -113,9 +114,9 @@ rather than assumed:
 | `models` | each PR | The model of each phase that ran (`session model` when inherited) |
 | `effort` | each PR | The effort passed to each phase that ran: `implement`, `review`, and `fix` / `rereview` when they ran. Always `high` or `medium`; results from before 0.8.0 show `inherit` where no effort was set |
 | `implementEffort`, `implementEffortWhy` | each batch | The effort the batch's implementer ran at, and why: the small tier with or without `--small-effort`, or not the small tier. Recorded even when no PR was opened. The cost-report shows both on the Implement row |
-| `outputTokens` | each PR: `gate` (only with `--security auto`), `security` (only when the pass ran), `challenge` (only when the challenge ran), `review`, `fix`, `rereview`; each batch: `implement` | Output tokens per phase, as the difference in `budget.spent()` around that agent call. `null` when the runtime provides no `budget` |
+| `outputTokens` | each PR: `gate` (only with `--security auto`), `security` (only when the pass ran), `challenge` (only when the challenge ran), `recheckGate`, `securityRecheck` and `recheckChallenge` (only when the security re-check's steps ran), `review`, `fix`, `rereview`; each batch: `implement` | Output tokens per phase, as the difference in `budget.spent()` around that agent call. `null` when the runtime provides no `budget` |
 | `findingCounts` | each PR | `{ review, rereview }`, each a count per severity (`critical`, `high`, `medium`, `low`, `nit`) from the review's structured output, after low-confidence findings are dropped. `rereview` is `null` when no re-review ran. With `--security on`, also `security`: the pass's findings per severity, or `null` (never zeros) when the pass did not return |
-| `security` | each PR | `{ mode, ran, why, surface, completed, coverage, findings, challenge }`. `security.challenge` is `{ ran, completed, challenged, refuted }` when the pass returned: `ran: false` with no blocking finding, `completed: false` when the challenge returned nothing; `models.challenge` (`sonnet`) and `effort.challenge` (`high`) are recorded when it ran. A refuted finding stays in `security.findings` with `refuted: true`, `blocking: false` and its `refutation`. `surface` is what `--security auto` classified: sorted categories, `[]` for none, `null` when unknown or not asked. `completed: false` means the pass was routed and returned nothing: that PR has **not** been security-reviewed. `coverage` is `diff` or `partial` (then `notRead` lists what it skipped). `models.security` and `effort.security` (session model, `high`) are recorded when it ran, and `models.gate` and `effort.gate` (`haiku`, `low`) whenever the `--security auto` gate was dispatched |
+| `security` | each PR | `{ mode, ran, why, surface, completed, coverage, findings, challenge }`. `security.challenge` is `{ ran, completed, challenged, refuted }` when the pass returned: `ran: false` with no blocking finding, `completed: false` when the challenge returned nothing; `models.challenge` (`sonnet`) and `effort.challenge` (`high`) are recorded when it ran. A refuted finding stays in `security.findings` with `refuted: true`, `blocking: false` and its `refutation`. After a fix, `security.recheck` is `{ ran, why, base, completed, closed, findings, challenge }` (below), with `findingCounts.securityRecheck`. `surface` is what `--security auto` classified: sorted categories, `[]` for none, `null` when unknown or not asked. `completed: false` means the pass was routed and returned nothing: that PR has **not** been security-reviewed. `coverage` is `diff` or `partial` (then `notRead` lists what it skipped). `models.security` and `effort.security` (session model, `high`) are recorded when it ran, and `models.gate` and `effort.gate` (`haiku`, `low`) whenever the `--security auto` gate was dispatched |
 | `securityCompleted` | the run | `true` when every security pass that was routed returned, `false` when one did not, `null` when none was routed |
 | `suppressedFindings` | each PR | How many non-blocking findings the review and re-review rated below confidence 50 and the workflow dropped before the fix pass. A blocking finding is never dropped, whatever its confidence. The cost-report shows it on the PR's Review row and in its totals |
 
@@ -254,6 +255,30 @@ The result records `security.why` and `security.surface` for every PR, skipped o
 attack prompt lists the matched paths first. `--pr` gets the same gate and routes on its facts. With
 `off` or `on` no gate is dispatched, and in every mode the implementer's prompt and schema are the
 ones with no flag.
+
+**The security re-check.** A fix for a vulnerability is often incomplete, and a fix can add a
+surface of its own, while the confirming re-review runs on the small tier at `medium` effort. So
+with `--security on` or `auto`, after a fix, the fix's own diff, `git diff <base>..HEAD`, gets one
+more attack by `delivery:security-review` (phase *Security re-check*, label `recheck:<issue>`, the
+session model at `high` effort) when either trigger holds: a blocking security finding was sent to
+the fix, or the fix's own diff shows a security surface. The second is decided by the same
+classification as `--security auto`, on facts read by a haiku gate of its own on the fix's diff
+(phase *Security gate*, label `fixgate:<issue>`), never from the fix agent, whose prompt and
+`FIX_SCHEMA` are the ones with no flag; unknown means run. The base is the commit the review read
+(`reviewedSha`), else the one the first security pass read (`headSha`); with neither, no re-check
+runs, the reason is logged and recorded, and the re-review verifies the security findings itself,
+as it does every finding. The re-check is given each security finding the fix was sent, with its
+exploit, re-tries each by reading, and returns `closed[]` (a finding with no verdict, or any
+"not closed" verdict, stays open), plus any new vulnerability the fix's diff introduced. New
+blocking findings go to the challenge under the same rules (label `rechallenge:<issue>`); an
+original reported open is not challenged again. When the re-check returned, the re-review is told
+to publish its results under `### Security pass` and not to re-verify the security findings it
+covered; when it did not, the re-review prompt is the usual one. `stillBlocking` is `true` if the
+re-review blocks, a blocking finding sent to the fix is still open, or a new blocking one survived.
+There is no third cycle: one Fix and one Re-review per PR, whatever the re-check returns. The
+result records `security.recheck: { ran, why, base, completed, closed, findings, challenge }`,
+`outputTokens.securityRecheck`, `recheckGate` and `recheckChallenge`, their `models` and `effort`,
+and `findingCounts.securityRecheck`. Unmeasured.
 
 **Who publishes the security findings.** The security agents write nothing to GitHub, so the
 code review publishes the security findings. Its prompt lists each one as severity, location,

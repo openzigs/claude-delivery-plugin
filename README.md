@@ -263,6 +263,18 @@ of the haiku gate read alone
   did not return or read only part of the diff, Step 4 runs in full. With no pass routed the
   review prompt is unchanged. A review finding at a security finding's location is counted once,
   as the security pass's. This saving is unmeasured.
+- **The security re-check** (with `--security on` or `auto`, after a fix): the fix's own diff,
+  `git diff <base>..HEAD`, is attacked again by `delivery:security-review` (phase *Security
+  re-check*, label `recheck:<issue>`, the session model at `high` effort) when a blocking security
+  finding was sent to the fix, or when the fix's own diff shows a security surface. That second
+  trigger is read by a haiku gate of its own on the fix's diff (`fixgate:<issue>`), never from the
+  fix agent, whose prompt and schema are unchanged. The base is the commit the review read, else
+  the one the first security pass read; with neither, no re-check runs and the reason is recorded.
+  It reports whether each security finding sent to the fix is closed, by re-trying its exploit, and
+  any new vulnerability the fix introduced; new blocking ones go to the challenge. The re-review
+  publishes its results and does not re-verify what it covered. `stillBlocking` is also `true` when
+  a blocking finding sent to the fix is still open or a new one survived. There is no third cycle.
+  The result records `security.recheck` and `outputTokens.securityRecheck`.
 - **The security challenge** (with `--security on` or `auto`): when the attack pass returns a
   blocking finding, `delivery:security-challenge` tries to disprove each blocking finding (phase
   *Security challenge*, one dispatch per PR, on Sonnet at `high` effort whatever `--small-model`
@@ -286,6 +298,7 @@ of the haiku gate read alone
 | Security gate (`--security auto`) | Haiku | `low` |
 | Security review (`--security on`) | The session model | `high` |
 | Security challenge (a blocking security finding) | Sonnet, whatever `--small-model` says | `high` |
+| Security re-check (after a fix, `--security on` or `auto`) | The session model; its gate on Haiku | `high`; the gate `low` |
 
 **Batches.** Space-separated issues are one batch for one implementer — use it for related
 issues that touch the same code. Each issue still gets its own branch and PR, and its own
@@ -514,11 +527,11 @@ entry records:
 |---|---|
 | `models` | The model of each phase that ran (`session model` when inherited) |
 | `effort` | The effort passed to each phase that ran (`high` or `medium`; runs from before 0.8.0 show `inherit`) |
-| `outputTokens` | Output tokens of `review`, and of `gate` / `security` / `challenge` / `fix` / `rereview` when they ran; `null` when the runtime gave no budget |
+| `outputTokens` | Output tokens of `review`, and of `gate` / `security` / `challenge` / `fix` / `recheckGate` / `securityRecheck` / `recheckChallenge` / `rereview` when they ran; `null` when the runtime gave no budget |
 | `findingCounts` | `{ review, rereview }`, each a count per severity: `critical`, `high`, `medium`, `low`, `nit`; plus `security` when that pass ran (`null` if it did not return) |
-| `security` | `{ mode, ran, why, surface, completed, coverage, findings, challenge }` of the `--security` pass; `surface` is the `auto` gate's sorted categories (`[]` for none, `null` when unknown or not asked); `completed: false` means the PR has not been security-reviewed. `security.challenge` is `{ ran, completed, challenged, refuted }`; a refuted finding has `refuted: true` and `blocking: false` and stays in `security.findings` |
+| `security` | `{ mode, ran, why, surface, completed, coverage, findings, challenge }` of the `--security` pass; `surface` is the `auto` gate's sorted categories (`[]` for none, `null` when unknown or not asked); `completed: false` means the PR has not been security-reviewed. `security.challenge` is `{ ran, completed, challenged, refuted }`; a refuted finding has `refuted: true` and `blocking: false` and stays in `security.findings`. After a fix, `security.recheck` is `{ ran, why, base, completed, closed, findings, challenge }` of the security re-check |
 | `suppressedFindings` | Non-blocking findings dropped for a confidence below 50; blocking findings are never dropped |
-| `stillBlocking` | After a re-review: `true` if blocking findings remain, `false` if not; `null` when no re-review ran |
+| `stillBlocking` | After a re-review: `true` if blocking findings remain, or the security re-check left a blocking finding open or found a new one that survived; `false` if not; `null` when no re-review ran |
 | `awaiting` | Who else must act on a blocker: `owner`, `wait`, both, or `[]` |
 | `withheldFromFix` | `low` and `nit` non-blocking findings left on the PR and not given to the fix agent |
 | `fixSize`, `reviewedSha` | The fix's own `{ files, lines }`, and the commit the first review read; `null` when not reported |
@@ -706,6 +719,18 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.16.0
+
+- **The security re-check.** With `--security on` or `auto`, after a fix, `delivery:security-review`
+  attacks the fix's own diff (`git diff <base>..HEAD`, phase *Security re-check*) when a blocking
+  security finding was sent to the fix, or when the fix's own diff shows a security surface, read by
+  a haiku gate of its own (never from the fix agent, whose prompt and schema are unchanged). It
+  reports whether each finding sent to the fix is closed and any new vulnerability; new blocking
+  ones go to the challenge, and the re-review publishes the results. `stillBlocking` also counts a
+  blocking finding still open and a new one that survived. Records `security.recheck`,
+  `outputTokens.securityRecheck` / `recheckGate` / `recheckChallenge` and
+  `findingCounts.securityRecheck`; the cost-report shows their rows. Unmeasured.
 
 ### What changed in 0.15.0
 

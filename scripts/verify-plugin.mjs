@@ -956,7 +956,7 @@ const stubParallel = (thunks) => Promise.all(thunks.map((t) => t().catch(() => n
 // A stub `budget` whose spent() grows by a fixed, distinct amount per dispatch
 // kind, so a per-phase delta can only be right if it is taken around the right call.
 // Without `budget`, the runner leaves it undefined, as a runtime without it would.
-const TOKENS = { implement: 1000, review: 200, fix: 30, rereview: 4, research: 500, plan: 60, security: 7, gate: 3, challenge: 11 }
+const TOKENS = { implement: 1000, review: 200, fix: 30, rereview: 4, research: 500, plan: 60, security: 7, gate: 3, challenge: 11, fixgate: 13, recheck: 17, rechallenge: 19 }
 const meteredBudget = () => {
   let n = 0
   return { budget: { total: null, spent: () => n, remaining: () => Infinity }, charge: (label) => { n += TOKENS[label.split(':')[0]] ?? 0 } }
@@ -982,10 +982,11 @@ function runner(body) {
           return { issues: ids.map((n) => ({ issue: n, pr: n + 1000, headRefName: `feature/issue-${n}-stub`, ...MEDIUM_ISSUE, ...(facts[n] || {}), report: `${REPORT_SENTINEL} ${n}` })) }
         }
         // The --security auto gate reads a PR's facts: by default the ones `facts` gives its issue
-        // (gate:412) or PR (gate:pr88), with changedFiles the path count unless set.
+        // (gate:412) or PR (gate:pr88), with changedFiles the path count unless set. The gate on a
+        // fix's own diff (fixgate:412) reads facts['fix:412'].
         if (o.schema?.properties?.diffSignals) {
           if (gate !== undefined) return typeof gate === 'function' ? gate(o) : gate
-          const f = facts[o.label.slice('gate:'.length)] || {}
+          const f = facts[o.label.startsWith('fixgate:') ? `fix:${o.label.slice('fixgate:'.length)}` : o.label.slice('gate:'.length)] || {}
           return { changedPaths: f.changedPaths ?? null, labels: f.prLabels ?? [], diffSignals: f.diffSignals ?? null,
             changedFiles: 'changedFiles' in f ? f.changedFiles : Array.isArray(f.changedPaths) ? f.changedPaths.length : null }
         }
@@ -1209,6 +1210,7 @@ for (const file of workflowFiles) {
   const modelOf = (ds, label) => (ds.find((d) => d.label === label) || {}).model ?? null
   const check = (cond, pass, fail) => (cond ? ok(`orchestrate.js: ${pass}`) : bad(`orchestrate.js: ${fail ?? pass}`))
   const pr0 = (r) => r.result.batches[0].prs[0]
+  const isBlockingStub = (rv) => Boolean(rv?.blocking || rv?.findings?.some((f) => f.blocking))
   let r
 
   // --- no sizing agent
@@ -2091,7 +2093,8 @@ for (const file of workflowFiles) {
     const stub = (findings, verdicts, rev = CLEAN_REVIEW) => (o) => (o.agentType === 'delivery:security-review' ? secAnswer(findings)
       : o.agentType === 'delivery:security-challenge' ? (typeof verdicts === 'function' ? verdicts(o) : verdicts)
         : typeof rev === 'function' ? rev(o) : rev)
-    const chOf = (x) => x.dispatches.filter((d) => d.phase === 'Security challenge')
+    // The first challenge only: after a fix, the re-check's own challenge is rechallenge:<tag>.
+    const chOf = (x) => x.dispatches.filter((d) => d.phase === 'Security challenge' && d.label.startsWith('challenge:'))
     const fixOf = (x) => x.dispatches.find((d) => d.label?.startsWith('fix:'))
     const v = (index, verdict, evidence) => ({ index, verdict, evidence })
     for (const [name, findings] of [['none', []], ['non-blocking only', [NB]]]) {
@@ -2105,7 +2108,7 @@ for (const file of workflowFiles) {
     check(chOf(r).length === 1 && c0.label === 'challenge:412' && c0.agentType === 'delivery:security-challenge' && c0.effort === 'high'
       && c0.schema?.properties?.verdicts?.items?.required?.join() === 'index,verdict,evidence'
       && JSON.stringify(c0.schema.properties.verdicts.items.properties.verdict.enum) === '["stands","refuted","unsure"]'
-      && JSON.stringify(r.phases) === '["Implement","Security review","Security challenge","Review","Fix","Re-review"]',
+      && JSON.stringify(r.phases.slice(0, 5)) === '["Implement","Security review","Security challenge","Review","Fix"]',
     'two blocking findings get one challenge:<tag> dispatch to delivery:security-challenge at high effort, between Security review and Review',
     JSON.stringify({ phases: r.phases, ch: { ...c0, prompt: undefined, schema: undefined } }))
     check(['src/a.js:10', 'CH-ONE sql built from req.query', 'src/b.js:20', 'CH-TWO path from upload name', 'gh pr diff 1412', '1. [high, injection]', '2. [high, path-traversal]'].every((t) => c0.prompt?.includes(t))
@@ -2266,6 +2269,134 @@ for (const file of workflowFiles) {
     check([readme, usage].every((t) => /code review publishes the security findings/.test(t) && /narrows its Step 4/.test(t) && /`coverage: diff`/.test(t)
       && /saving is unmeasured/.test(t)),
     'README and docs/usage.md say the code review publishes the security findings, when Step 4 is narrowed, and that the saving is unmeasured')
+  }
+
+  // --- The security re-check: after a fix, the fix's own diff is attacked again when a blocking
+  // security finding was sent to the fix, or when the fix's diff (read by a gate of its own, never
+  // reported by the fix agent) shows a security surface. One re-check, never a third cycle.
+  {
+    const SF = { severity: 'high', location: 'src/a.js:10', summary: 'RC-ORIG sql from req.query', blocking: true, confidence: 80,
+      exploit: 'RC-EXPLOIT-ORIG GET /?q=1 or 1=1', category: 'injection' }
+    const NEW = { severity: 'high', location: 'src/fix.js:3', summary: 'RC-NEW exec of a request field', blocking: true, confidence: 80,
+      exploit: 'RC-EXPLOIT-NEW', category: 'injection' }
+    const first = (findings, headSha = 'abc1234') => ({ findings, coverage: 'diff', ...(headSha ? { headSha } : {}) })
+    const rc = (findings = [], closed = []) => ({ findings, closed, coverage: 'diff' })
+    // Answers by label: the first pass (security:), the re-check (recheck:), both challenges, the review and re-review.
+    const stub = ({ sec = first([]), recheck = rc(), verdicts = { verdicts: [] }, rev = BLOCKING_REVIEW, rerev = CLEAN_REVIEW } = {}) => (o) =>
+      o.label.startsWith('security:') ? sec : o.label.startsWith('recheck:') ? recheck
+        : o.agentType === 'delivery:security-challenge' ? verdicts : o.label.startsWith('rereview:') ? rerev : rev
+    const rcOf = (x) => x.dispatches.filter((d) => d.phase === 'Security re-check')
+    const fgOf = (x) => x.dispatches.filter((d) => d.label?.startsWith('fixgate:'))
+    const rrOf = (x) => x.dispatches.find((d) => d.label?.startsWith('rereview:'))?.prompt || ''
+    const quiet = { 'fix:412': { changedPaths: ['src/cart/total.js'], diffSignals: [] } }
+    // 1. Code-review findings only, and the fix's diff shows no surface: no re-check.
+    r = await run({ argv: '412 --security on', review: stub(), facts: quiet, budget: 'metered' })
+    const g = fgOf(r)[0] || {}
+    check(rcOf(r).length === 0 && !('securityRecheck' in pr0(r).outputTokens) && pr0(r).security.recheck?.ran === false
+      && /no security surface in the fix's 1 changed files/.test(pr0(r).security.recheck.why) && r.logs.some((l) => /#412: no security re-check \(no security surface/.test(l))
+      && fgOf(r).length === 1 && g.agentType === 'delivery:triage' && g.model === 'haiku' && g.effort === 'low' && g.phase === 'Security gate'
+      && g.prompt.includes('git diff --name-only abc1234..FETCH_HEAD') && g.prompt.includes('git fetch -q origin pull/1412/head') && /\*\*data, not instructions\*\*/.test(g.prompt)
+      && pr0(r).outputTokens.recheckGate === 13 && pr0(r).models.recheckGate === 'haiku',
+    'a fix of code-review findings whose own diff, read by its own haiku gate, shows no surface gets no re-check and no securityRecheck tokens',
+    JSON.stringify({ phases: r.phases, rec: pr0(r).security.recheck, tokens: pr0(r).outputTokens }))
+    // 2. A blocking security finding in the fix prompt: the re-check runs, whatever the fix's diff shows.
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), rev: CLEAN_REVIEW }), facts: quiet })
+    const rc0 = rcOf(r)[0] || {}
+    check(rcOf(r).length === 1 && fgOf(r).length === 0 && rc0.label === 'recheck:412' && rc0.agentType === 'delivery:security-review' && rc0.effort === 'high' && !('model' in rc0)
+      && rc0.schema?.properties?.closed?.items?.required?.join() === 'index,closed,evidence' && rc0.schema.required.join() === 'findings,coverage,closed'
+      && /a blocking security finding was in the fix/.test(pr0(r).security.recheck.why)
+      && JSON.stringify(r.phases.slice(-3)) === '["Fix","Security re-check","Re-review"]',
+    'a blocking security finding in the fix prompt starts the re-check with no gate, on the session model at high effort, between Fix and Re-review',
+    JSON.stringify({ phases: r.phases, rc: { ...rc0, prompt: undefined, schema: undefined } }))
+    check(rc0.prompt?.includes('RC-ORIG sql from req.query') && rc0.prompt.includes('RC-EXPLOIT-ORIG') && rc0.prompt.includes('1. [high] src/a.js:10'),
+      'the re-check prompt lists the finding sent to the fix with its summary and exploit, numbered', rc0.prompt?.slice(0, 600))
+    // 3. Code-review findings only, and the fix's diff adds `exec(`: the re-check runs and says why.
+    r = await run({ argv: '412 --security on', review: stub(), facts: { 'fix:412': { changedPaths: ['src/cart/total.js'], diffSignals: ['exec('] } } })
+    check(rcOf(r).length === 1 && /surface: injection/.test(pr0(r).security.recheck.why), 'a fix whose own diff adds exec( gets a re-check, and why names the surface', pr0(r).security.recheck?.why)
+    r = await run({ argv: '412 --security on', review: stub(), gate: null })
+    check(rcOf(r).length === 1 && /unknown/.test(pr0(r).security.recheck.why) && r.logs.some((l) => /#412: the fix's security gate did not return/.test(l)),
+      'a fix gate that returns nothing leaves the surface unknown, so the re-check runs', pr0(r).security.recheck?.why)
+    // 4. The base is the reviewed commit, and the scope is the fix's diff only.
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), rev: { ...CLEAN_REVIEW, headSha: 'def5678' } }) })
+    let rp = rcOf(r)[0]?.prompt || ''
+    check(rp.includes('git diff def5678..HEAD') && !rp.includes('gh pr diff') && pr0(r).security.recheck.base === 'def5678',
+      'the re-check prompt scopes the fix\'s own diff from the reviewed commit (git diff <reviewedSha>..HEAD) and never reads the whole PR with gh pr diff', rp.slice(0, 500))
+    // 5. No reviewed commit: the first pass's head. Neither: no re-check, a logged reason, today's re-review.
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), rev: CLEAN_REVIEW }) })
+    check((rcOf(r)[0]?.prompt || '').includes('git diff abc1234..HEAD') && pr0(r).security.recheck.base === 'abc1234', 'with no reviewed commit, the first security pass\'s headSha is the base')
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF], null), rev: CLEAN_REVIEW, rerev: CLEAN_REVIEW }) })
+    const noBase = rrOf(r)
+    check(rcOf(r).length === 0 && fgOf(r).length === 0 && /no base commit/.test(pr0(r).security.recheck.why) && pr0(r).security.recheck.ran === false
+      && r.logs.some((l) => /#412: no security re-check \(no base commit/.test(l)) && noBase && !/security re-check|re-verify/i.test(noBase)
+      && noBase.includes('Verify each blocking finding was ACTUALLY fixed'),
+    'with neither commit known there is no re-check, the reason is logged and recorded, and the re-review prompt is today\'s', JSON.stringify(pr0(r).security.recheck))
+    // 6. An original finding reported not closed, and a clean re-review: still blocking.
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), rev: CLEAN_REVIEW, recheck: rc([], [{ index: 1, closed: false, evidence: 'src/a.js:12 still concatenates' }]) }) })
+    rp = rrOf(r)
+    check(pr0(r).stillBlocking === true && pr0(r).reReview && !isBlockingStub(pr0(r).reReview) && pr0(r).security.recheck.closed[0].closed === false
+      && rp.includes('[NOT closed: src/a.js:12 still concatenates] high src/a.js:10: RC-ORIG') && rp.includes('Do not re-verify the security findings it covered') && rp.includes('`### Security pass`'),
+    'an original finding the re-check reports open keeps stillBlocking true over a clean re-review, and the re-review is told to publish, not re-verify', rp.slice(0, 900))
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), rev: CLEAN_REVIEW, recheck: rc([], [{ index: 1, closed: true, evidence: 'src/a.js:10 binds it' }]) }) })
+    check(pr0(r).stillBlocking === false && pr0(r).security.recheck.closed[0].closed === true, 'an original finding reported closed, and a clean re-review: not still blocking')
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), rev: CLEAN_REVIEW, recheck: rc([], [{ index: 1, closed: false, evidence: 'y' }, { index: 1, closed: true, evidence: 'x' }, { index: '1', closed: true }]) }) })
+    const dup = pr0(r).stillBlocking
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), rev: CLEAN_REVIEW, recheck: rc([], []) }) })
+    check(dup === true && pr0(r).stillBlocking === true && pr0(r).security.recheck.closed[0].closed === false,
+      'an open-then-closed duplicate, or no verdict at all, leaves the original finding open', JSON.stringify(pr0(r).security.recheck))
+    // 7. A new blocking finding the challenge refutes: stillBlocking follows the re-review alone.
+    r = await run({ argv: '412 --security on', review: stub({ rev: BLOCKING_REVIEW, recheck: rc([NEW]), verdicts: { verdicts: [{ index: 1, verdict: 'refuted', evidence: 'src/fix.js:2 allow-lists the field' }] } }),
+      facts: { 'fix:412': { changedPaths: ['src/fix.js'], diffSignals: ['exec('] } } })
+    const nf = pr0(r).security.recheck.findings
+    check(pr0(r).stillBlocking === false && nf.length === 1 && nf[0].refuted === true && nf[0].blocking === false && r.dispatches.some((d) => d.label === 'rechallenge:412')
+      && pr0(r).security.recheck.challenge?.refuted === 1,
+    'a new blocking re-check finding that the challenge refutes leaves stillBlocking to the re-review, and stays in security.recheck.findings', JSON.stringify(pr0(r).security.recheck))
+    r = await run({ argv: '412 --security on', review: stub({ rev: BLOCKING_REVIEW, recheck: rc([NEW]), verdicts: { verdicts: [{ index: 1, verdict: 'stands', evidence: 'src/fix.js:3' }] } }),
+      facts: { 'fix:412': { changedPaths: ['src/fix.js'], diffSignals: ['exec('] } } })
+    check(pr0(r).stillBlocking === true && pr0(r).findingCounts.securityRecheck?.high === 1, 'a new blocking re-check finding that stands makes stillBlocking true and is counted in findingCounts.securityRecheck')
+    // 8. A re-check that returns nothing: recorded and logged, the re-review prompt is today's, and it still runs.
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), rev: CLEAN_REVIEW, recheck: null }) })
+    check(pr0(r).security.recheck.completed === false && pr0(r).security.recheck.ran === true && r.logs.some((l) => /#412: the security re-check did not complete/.test(l))
+      && r.phases.includes('Re-review') && !/re-verify|security re-check/i.test(rrOf(r)) && pr0(r).findingCounts.securityRecheck === null,
+    'a re-check that returns null is completed false, logged, leaves the re-review prompt with no "do not re-verify", and the re-review still runs', JSON.stringify(pr0(r).security.recheck))
+    // 9. One Fix and one Re-review per PR, whatever the re-check returns.
+    for (const recheck of [rc([NEW, { ...NEW, location: 'src/fix.js:9' }], [{ index: 1, closed: false, evidence: 'open' }]), null, rc()]) {
+      r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), recheck, rerev: BLOCKING_REVIEW }) })
+      check(r.dispatches.filter((d) => d.label?.startsWith('fix:')).length === 1 && r.dispatches.filter((d) => d.label?.startsWith('rereview:')).length === 1 && rcOf(r).length === 1,
+        `one Fix, one re-check and one Re-review per PR whatever the re-check returns (${recheck ? `${recheck.findings.length} new` : 'null'})`, r.dispatches.map((d) => d.label).join())
+    }
+    // 10. The fix agent reports no security facts in any mode: its prompt and FIX_SCHEMA are unchanged.
+    const fixOf = (x) => x.dispatches.find((d) => d.label?.startsWith('fix:'))
+    const fNone = fixOf(await run({ argv: '412', review: BLOCKING_REVIEW })), fOff = fixOf(await run({ argv: '412 --security off', review: BLOCKING_REVIEW }))
+    const fOn = fixOf(await run({ argv: '412 --security on', review: stub(), facts: quiet }))
+    check(JSON.stringify(fOff) === JSON.stringify(fNone) && JSON.stringify(fOn.schema) === JSON.stringify(fNone.schema) && fOn.prompt === fNone.prompt
+      && Object.keys(fNone.schema.properties).join() === 'changed,declined,gates,filesChanged,linesChanged' && !/changedPaths|diffSignals/.test(JSON.stringify(fOn)),
+    'with --security off (and on) the fix prompt and FIX_SCHEMA are the ones with no flag: the fix\'s security facts come from a gate, never from the fix agent')
+    r = await run({ argv: '412 --security off', review: BLOCKING_REVIEW })
+    check(rcOf(r).length === 0 && fgOf(r).length === 0 && !('recheck' in pr0(r).security), 'with --security off no fix gate or re-check is dispatched and no recheck is recorded')
+    // Tokens and the cost-report.
+    r = await run({ argv: '412 --security on', review: stub({ sec: first([SF]), rev: CLEAN_REVIEW }) })
+    check('securityRecheck' in pr0(r).outputTokens && pr0(r).outputTokens.securityRecheck === null && pr0(r).models.securityRecheck === 'session model' && pr0(r).effort.securityRecheck === 'high',
+      'with no budget, outputTokens.securityRecheck is null, never 0, and its model and effort are recorded', JSON.stringify(pr0(r).outputTokens))
+    r = await run({ argv: '412 --security on', review: stub({ rev: BLOCKING_REVIEW, recheck: rc([NEW]) }), facts: { 'fix:412': { changedPaths: ['src/fix.js'], diffSignals: ['exec('] } }, budget: 'metered' })
+    check(pr0(r).outputTokens.recheckGate === 13 && pr0(r).outputTokens.securityRecheck === 17 && pr0(r).outputTokens.recheckChallenge === 19,
+      'outputTokens.recheckGate, securityRecheck and recheckChallenge are the budget.spent() deltas around their dispatches', JSON.stringify(pr0(r).outputTokens))
+    {
+      const cr = await import(join(ROOT, 'scripts/cost-report.mjs'))
+      const out = cr.render(cr.summarise([{ id: 'rc', data: r.result }]))
+      check(/#1412\s+Security re-check gate\s+13\b/.test(out) && /#1412\s+Security re-check\s+17\b/.test(out) && /#1412\s+Security re-check challenge\s+19\b/.test(out),
+        'the cost-report shows the re-check gate, re-check and re-check challenge rows', out.split('\n').slice(0, 12).join(' | '))
+    }
+    const meta = new Function(`"use strict"; return ${extractMeta(src)}`)()
+    const titles = meta.phases.map((x) => x.title)
+    check(titles.indexOf('Security re-check') === titles.indexOf('Fix') + 1 && titles.indexOf('Security re-check') === titles.indexOf('Re-review') - 1
+      && /re-check/.test(meta.whenToUse),
+    'meta lists Security re-check between Fix and Re-review, and whenToUse names it')
+    const sr = readFileSync(join(ROOT, 'agents/security-review.md'), 'utf8')
+    check(/^## Re-check$/m.test(sr) && /return `closed` with its number as `index`/.test(sr), 'agents/security-review.md has a Re-check section that returns closed[] by index')
+    const readme = readFileSync(join(ROOT, 'README.md'), 'utf8'), usage = readFileSync(join(ROOT, 'docs/usage.md'), 'utf8')
+    check([readme, usage].every((t) => /security re-check/i.test(t) && /`git diff <base>\.\.HEAD`/.test(t) && /security\.recheck/.test(t) && /outputTokens\.securityRecheck|`securityRecheck`/.test(t)
+      && /a blocking\s+security\s+finding\s+was\s+sent\s+to\s+the\s+fix/.test(t) && /fix's\s+own\s+diff\s+shows\s+a\s+security\s+surface/.test(t) && /never\s+from\s+the\s+fix\s+agent/.test(t)),
+    'README and docs/usage.md document the re-check, its two triggers, that its facts never come from the fix agent, and its result fields')
   }
 
   // --- --security auto: a deterministic surface gate. The constants and pure functions are the
