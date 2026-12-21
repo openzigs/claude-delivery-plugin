@@ -165,6 +165,7 @@ command on the same line.
 /delivery:orchestrate 412 413 --per-issue     a fresh implementer per issue instead of one for the batch; unmeasured
 /delivery:orchestrate 412 --e2e               Playwright specs for a UI-labelled PR, before its review
 /delivery:orchestrate 412 --security on       an attack pass on each PR's diff before its review; opt-in (default off), unmeasured
+/delivery:orchestrate 412 --security auto     the same pass, only for a PR with a security surface; unknown means run
 /delivery:orchestrate make the audit filter honour a date range
                                               a description: the implementer files the issue first
 ```
@@ -229,6 +230,22 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
   that returns nothing is logged as *NOT security-reviewed* and the review still runs.
   `--security off` is the same as no flag. **Unmeasured**: it adds an agent per PR, and no eval
   has yet shown what it finds that the review's own security step misses.
+- **`--security auto`** (opt-in, also unmeasured): the attack pass runs only for a PR with a security surface. The workflow decides it from facts
+  the implementer reads with fixed commands in its usual batched call: the PR's changed paths, and
+  the security keywords on its added and removed lines (one `gh pr diff | grep` pipeline the prompt
+  spells out; removing a permission check counts).
+  In order: a label containing `secur`, `auth`, `privacy`, `payment` or `billing` runs it; facts that
+  could not be read run it, a diff `gh` could not return and an empty list of changed files included
+  (`security surface unknown`: **unknown means run**); a path or keyword in
+  any category runs it (`surface: <categories>`); anything else is skipped at no token cost
+  (`no security surface in <n> changed files`). The categories are `access-control` (auth, session
+  and token paths, and request handlers, routes and controllers, because a missing authorisation
+  check has no keyword of its own), `injection`, `ssrf`, `path-traversal`, `secrets`, `crypto`,
+  `deserialization`, `unsafe-default` (CORS, CSP, Dockerfiles, CI workflows, infrastructure as code)
+  and `dependency` (a changed manifest; a lockfile alone is not a surface). Documentation, images
+  and lockfiles contribute nothing, so a change made only of them is skipped whatever words it adds.
+  The result records `security.why` and `security.surface` for every PR, skipped or not, and the
+  attack prompt lists the matched paths first. `--pr` has no implementer facts, so each PR runs.
 
 **Model and effort per phase:**
 
@@ -471,7 +488,7 @@ entry records:
 | `effort` | The effort passed to each phase that ran (`high` or `medium`; runs from before 0.8.0 show `inherit`) |
 | `outputTokens` | Output tokens of `review`, and of `security` / `fix` / `rereview` when they ran; `null` when the runtime gave no budget |
 | `findingCounts` | `{ review, rereview }`, each a count per severity: `critical`, `high`, `medium`, `low`, `nit`; plus `security` when that pass ran (`null` if it did not return) |
-| `security` | `{ mode, ran, why, completed, coverage, findings }` of the `--security` pass; `completed: false` means the PR has not been security-reviewed |
+| `security` | `{ mode, ran, why, surface, completed, coverage, findings }` of the `--security` pass; `surface` is the `auto` gate's sorted categories (`[]` for none, `null` when unknown or not asked); `completed: false` means the PR has not been security-reviewed |
 | `suppressedFindings` | Non-blocking findings dropped for a confidence below 50; blocking findings are never dropped |
 | `stillBlocking` | After a re-review: `true` if blocking findings remain, `false` if not; `null` when no re-review ran |
 | `awaiting` | Who else must act on a blocker: `owner`, `wait`, both, or `[]` |
@@ -657,6 +674,14 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.13.0
+
+- **`/delivery:orchestrate --security auto`** (opt-in, unmeasured): the attack pass from 0.12.0,
+  run only for a PR whose labels, changed paths or added or removed lines show a security surface, and
+  otherwise skipped at no token cost with the reason logged. Unknown means run. With `auto`, the
+  implementer also reports `changedPaths` and `diffSignals` from fixed `gh` commands. With `off`
+  or `on`, its prompt and schema are unchanged. Each PR's `security` record gains `surface`.
 
 ### What changed in 0.12.0
 

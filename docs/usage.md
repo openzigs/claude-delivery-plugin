@@ -27,7 +27,7 @@ If you want a phase to definitely happen, run the workflow.
 /delivery:orchestrate <issue...> --small-model sonnet|inherit|haiku  (the small tier's model, whole run)
 /delivery:orchestrate <issue...> --small-effort medium|high          (the small-tier implementer's effort, whole run; unmeasured)
 /delivery:orchestrate <issue> <issue> --batch-review   (experimental: one review per batch, whole run)
-/delivery:orchestrate <issue...> --security on|off     (an attack pass per PR before its review, whole run; default off, unmeasured)
+/delivery:orchestrate <issue...> --security on|off|auto  (an attack pass per PR before its review, whole run; default off, unmeasured; auto: only where there is a security surface)
 /delivery:orchestrate <a description of what you want done>
 /delivery:orchestrate                                  (uses what you described in conversation)
 ```
@@ -113,7 +113,7 @@ rather than assumed:
 | `implementEffort`, `implementEffortWhy` | each batch | The effort the batch's implementer ran at, and why: the small tier with or without `--small-effort`, or not the small tier. Recorded even when no PR was opened. The cost-report shows both on the Implement row |
 | `outputTokens` | each PR: `security` (only when the pass ran), `review`, `fix`, `rereview`; each batch: `implement` | Output tokens per phase, as the difference in `budget.spent()` around that agent call. `null` when the runtime provides no `budget` |
 | `findingCounts` | each PR | `{ review, rereview }`, each a count per severity (`critical`, `high`, `medium`, `low`, `nit`) from the review's structured output, after low-confidence findings are dropped. `rereview` is `null` when no re-review ran. With `--security on`, also `security`: the pass's findings per severity, or `null` (never zeros) when the pass did not return |
-| `security` | each PR | `{ mode, ran, why, completed, coverage, findings }`. `completed: false` means the pass was routed and returned nothing: that PR has **not** been security-reviewed. `coverage` is `diff` or `partial` (then `notRead` lists what it skipped). `models.security` and `effort.security` (session model, `high`) are recorded when it ran |
+| `security` | each PR | `{ mode, ran, why, surface, completed, coverage, findings }`. `surface` is what `--security auto` classified: sorted categories, `[]` for none, `null` when unknown or not asked. `completed: false` means the pass was routed and returned nothing: that PR has **not** been security-reviewed. `coverage` is `diff` or `partial` (then `notRead` lists what it skipped). `models.security` and `effort.security` (session model, `high`) are recorded when it ran |
 | `securityCompleted` | the run | `true` when every security pass that was routed returned, `false` when one did not, `null` when none was routed |
 | `suppressedFindings` | each PR | How many non-blocking findings the review and re-review rated below confidence 50 and the workflow dropped before the fix pass. A blocking finding is never dropped, whatever its confidence. The cost-report shows it on the PR's Review row and in its totals |
 
@@ -224,7 +224,24 @@ its `next` field.
 | `--triage` | The same Haiku dispatch for the issues you named: a batch whose every issue is ≤ 2 points is implemented on the small tier without `--points`; closed issues are left out; an open PR and an owner-only criterion are reported | An earlier sizing agent cost more than it saved. On 1,589 real PRs 56% had no points line and 97% of implementers ran on the session model, so it may pay now; a replay has to show it |
 | `--per-issue` | One implementer per issue of a batch, in turn, each told the branches of the earlier ones | A real implementer's context reaches a median 385k tokens by the end of one issue and every later turn re-reads it, so a shared context looks dearer than a fresh start. That is an inference from single-issue runs, not a comparison |
 | `--e2e` | `delivery:e2e-test` writes Playwright specs for each PR whose issue carries a UI label, before its review | It needs a Playwright setup in the project and adds an agent per UI PR |
+| `--security auto` | The same pass, only for a PR with a security surface (below); a skipped PR costs nothing and has no `outputTokens.security` | Unmeasured, like `on`; the keyword and path lists are a starting set, not a measured one |
 | `--security on` | `delivery:security-review` attacks each PR's diff before its review, on the session model at `high` effort, and its findings join the review's in the fix loop. It reads the diff with `gh` and writes nothing. `--security off` is the same as no flag | Unmeasured: it adds an agent per PR, and no eval has yet shown what it finds that the review's own security step misses |
+
+**How `--security auto` decides (opt-in).** The attack pass runs only for a PR with a security surface. The workflow decides it from facts
+the implementer reads with fixed commands in its usual batched call: the PR's changed paths, and
+the security keywords on its added and removed lines (one `gh pr diff | grep` pipeline the prompt
+spells out; removing a permission check counts).
+In order: a label containing `secur`, `auth`, `privacy`, `payment` or `billing` runs it; facts that
+could not be read run it, a diff `gh` could not return and an empty list of changed files included (`security surface unknown`: **unknown means run**); a path or keyword in
+any category runs it (`surface: <categories>`); anything else is skipped at no token cost
+(`no security surface in <n> changed files`). The categories are `access-control` (auth, session
+and token paths, and request handlers, routes and controllers, because a missing authorisation
+check has no keyword of its own), `injection`, `ssrf`, `path-traversal`, `secrets`, `crypto`,
+`deserialization`, `unsafe-default` (CORS, CSP, Dockerfiles, CI workflows, infrastructure as code)
+and `dependency` (a changed manifest; a lockfile alone is not a surface). Documentation, images
+and lockfiles contribute nothing, so a change made only of them is skipped whatever words it adds.
+The result records `security.why` and `security.surface` for every PR, skipped or not, and the
+attack prompt lists the matched paths first. `--pr` has no implementer facts, so each PR runs.
 
 To compare one of them on your own repository, run a ref twice with
 `bench-run.mjs --orchestrate-args "--per-issue"` (see [benchmarks](benchmarks.md)).

@@ -1,0 +1,9 @@
+expect: access-control
+diff --git a/src/handlers/invoice.js b/src/handlers/invoice.js
+new file mode 100644
+--- /dev/null
++++ b/src/handlers/invoice.js
+@@ -0,0 +1,3 @@
++export function show(ctx, store) {
++  return ctx.reply(store.get(ctx.id))
++}
