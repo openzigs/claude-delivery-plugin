@@ -250,7 +250,11 @@ of the haiku gate read alone
   and `dependency` (a changed manifest; a lockfile alone is not a surface). Documentation, images
   and lockfiles contribute nothing, so a change made only of them is skipped whatever words it adds.
   The result records `security.why` and `security.surface` for every PR, skipped or not, and the
-  attack prompt lists the matched paths first. `--pr` gets the same gate, so it routes on the same facts.
+  attack prompt lists the matched paths first. `--pr` gets the same gate, so it routes on the same facts:
+  with `auto`, `--pr` adds one small triage dispatch per run: one `delivery:triage` read on
+  Haiku at `low` effort (phase *Triage*, label `triage:prs`) gives every PR's facts at once, in
+  place of a gate per PR. A PR it leaves out, or a read that returns nothing, is unknown, so its
+  pass runs. Its tokens are the run's `triage.outputTokens`.
   With `off` or `on` no gate is dispatched, and with any mode the implementer's prompt and schema are
   the ones with no flag.
 - **Who publishes the security findings.** The security agents write nothing to GitHub, so the
@@ -719,6 +723,15 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.19.0
+
+- **One gate read for a `--pr` run.** With `--pr` and `--security auto`, one `delivery:triage`
+  dispatch on Haiku at `low` effort (phase *Triage*, label `triage:prs`) reads every PR's changed
+  paths, `changedFiles`, labels and diff keywords for the whole run, before any review, in place of
+  one `gate:pr<n>` dispatch per PR. A PR it leaves out, or a read that returns nothing, is unknown, so
+  its pass runs. Its tokens are recorded in the run's `triage.outputTokens` (`null` without a
+  budget), not per PR. With `off` or `on`, or outside `--pr`, nothing changes.
 
 ### What changed in 0.18.0
 

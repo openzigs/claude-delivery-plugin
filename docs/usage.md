@@ -37,7 +37,7 @@ If you want a phase to definitely happen, run the workflow.
 | Phase | Agent | Notes |
 |---|---|---|
 | Implement | `delivery:code-issue` | TDD, coverage, branch, PR, CI watch — for each issue in the batch, in order. Also reports each issue's story points and labels and each PR's diff size as structured output |
-| Security gate | `delivery:triage` | Only with `--security auto`: one read-only dispatch per PR on Haiku at `low` effort reads its changed paths, `changedFiles`, labels and diff keywords with fixed commands; the workflow routes the security review on them |
+| Security gate | `delivery:triage` | Only with `--security auto`: one read-only dispatch per PR on Haiku at `low` effort reads its changed paths, `changedFiles`, labels and diff keywords with fixed commands; the workflow routes the security review on them. With `--pr`, one read for the whole run gives every PR's facts instead (phase *Triage*, label `triage:prs`) |
 | Security review | `delivery:security-review` | Only with `--security on`: one attack pass per PR, before its review (and before a `--batch-review` batch review). Read-only. Its findings, each with an `exploit`, join the review's findings, so a blocking one alone starts a fix |
 | Security challenge | `delivery:security-challenge` | Only when the security review returned a blocking finding: one read-only dispatch per PR on Sonnet at `high` effort tries to disprove each blocking finding from the code; one it refutes on a cited `file:line` stops blocking (below) |
 | Review | `delivery:code-review` | Independent read of each PR; publishes inline comments, and returns its findings as structured output with a `blocking` flag. **Light** or **full** scope depending on the change's risk (below) |
@@ -233,7 +233,7 @@ its `next` field.
 **How `--security auto` decides (opt-in).** The attack pass runs only for a PR with a security surface. The workflow decides it from facts
 read by a gate of its own, never by the implementer whose diff the pass attacks: one
 `delivery:triage` dispatch per PR on Haiku at `low` effort (phase *Security gate*, label
-`gate:<issue>`, or `gate:pr<n>` with `--pr`) runs fixed commands only. They give the PR's changed
+`gate:<issue>`) runs fixed commands only. They give the PR's changed
 paths (`gh api repos/{owner}/{repo}/pulls/<pr>/files --paginate`, so no list is cut at 100), its
 `changedFiles` and labels (`gh pr view --json changedFiles,labels`), and the security keywords on
 its added and removed lines (one `gh pr diff | grep` pipeline; removing a permission check counts).
@@ -252,7 +252,11 @@ check has no keyword of its own), `injection`, `ssrf`, `path-traversal`, `secret
 and `dependency` (a changed manifest; a lockfile alone is not a surface). Documentation, images
 and lockfiles contribute nothing, so a change made only of them is skipped whatever words it adds.
 The result records `security.why` and `security.surface` for every PR, skipped or not, and the
-attack prompt lists the matched paths first. `--pr` gets the same gate and routes on its facts. With
+attack prompt lists the matched paths first. `--pr` gets the same gate and routes on its facts:
+with `auto`, `--pr` adds one small triage dispatch per run: one `delivery:triage` read on
+Haiku at `low` effort (phase *Triage*, label `triage:prs`) gives every PR's facts at once, in
+place of a gate per PR. A PR it leaves out, or a read that returns nothing, is unknown, so its
+pass runs. Its tokens are the run's `triage.outputTokens`. With
 `off` or `on` no gate is dispatched, and in every mode the implementer's prompt and schema are the
 ones with no flag.
 
