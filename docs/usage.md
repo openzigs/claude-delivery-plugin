@@ -225,7 +225,7 @@ its `next` field.
 | `--triage` | The same Haiku dispatch for the issues you named: a batch whose every issue is ≤ 2 points is implemented on the small tier without `--points`; closed issues are left out; an open PR and an owner-only criterion are reported | An earlier sizing agent cost more than it saved. On 1,589 real PRs 56% had no points line and 97% of implementers ran on the session model, so it may pay now; a replay has to show it |
 | `--per-issue` | One implementer per issue of a batch, in turn, each told the branches of the earlier ones | A real implementer's context reaches a median 385k tokens by the end of one issue and every later turn re-reads it, so a shared context looks dearer than a fresh start. That is an inference from single-issue runs, not a comparison |
 | `--e2e` | `delivery:e2e-test` writes Playwright specs for each PR whose issue carries a UI label, before its review | It needs a Playwright setup in the project and adds an agent per UI PR |
-| `--security auto` | The same pass, only for a PR with a security surface (below); a skipped PR costs nothing and has no `outputTokens.security` | Unmeasured, like `on`; the keyword and path lists are a starting set, not a measured one |
+| `--security auto` | The same pass, only for a PR with a security surface (below); a skipped PR costs only the haiku gate read (`outputTokens.gate`) and has no `outputTokens.security` | Unmeasured, like `on`; the keyword and path lists are a starting set, not a measured one |
 | `--security on` | `delivery:security-review` attacks each PR's diff before its review, on the session model at `high` effort, and its findings join the review's in the fix loop. It reads the diff with `gh` and writes nothing. `--security off` is the same as no flag | Unmeasured: it adds an agent per PR, and no eval has yet shown what it finds that the review's own security step misses |
 
 **How `--security auto` decides (opt-in).** The attack pass runs only for a PR with a security surface. The workflow decides it from facts
@@ -241,7 +241,8 @@ In order: a label containing `secur`, `auth`, `privacy`, `payment` or `billing` 
 could not be read run it, a gate that returned nothing or malformed facts, a diff `gh` could not
 return, an empty list of changed files and fewer paths than `changedFiles` (or no count) included
 (`security surface unknown`: **unknown means run**); a path or keyword in
-any category runs it (`surface: <categories>`); anything else is skipped at no token cost
+any category runs it (`surface: <categories>`); anything else skips the attack pass, at the cost
+of the haiku gate read alone
 (`no security surface in <n> changed files`). The categories are `access-control` (auth, session
 and token paths, and request handlers, routes and controllers, because a missing authorisation
 check has no keyword of its own), `injection`, `ssrf`, `path-traversal`, `secrets`, `crypto`,

@@ -241,7 +241,8 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
   could not be read run it, a gate that returned nothing, a diff `gh` could not return, an empty
   list of changed files and fewer paths than `changedFiles` (or no count) included
   (`security surface unknown`: **unknown means run**); a path or keyword in
-  any category runs it (`surface: <categories>`); anything else is skipped at no token cost
+  any category runs it (`surface: <categories>`); anything else skips the attack pass, at the cost
+of the haiku gate read alone
   (`no security surface in <n> changed files`). The categories are `access-control` (auth, session
   and token paths, and request handlers, routes and controllers, because a missing authorisation
   check has no keyword of its own), `injection`, `ssrf`, `path-traversal`, `secrets`, `crypto`,

@@ -2135,6 +2135,8 @@ for (const file of workflowFiles) {
       check(removed.stdout.trim() === 'permission\nsecret' && failed.stdout.trim() === 'diff-unread' && fRoute.run && fRoute.why === 'security surface unknown',
         'the gate pipeline counts a removed line and an added line that starts with a dash, and a failed gh pr diff reads as unknown, so the pass runs',
         JSON.stringify({ removed: removed.stdout, failed: failed.stdout, why: fRoute.why }))
+      const dup = G.routeSecurity('auto', [], { changedPaths: ['docs/a.md', 'docs/a.md'], diffSignals: [], changedFiles: 2 })
+      check(dup.run && dup.why === 'security surface unknown', 'a path list padded with a repeat is not complete: 2 files, 1 distinct path, so the pass runs', JSON.stringify(dup))
       const empty = G.routeSecurity('auto', [], { changedPaths: [], diffSignals: [] })
       check(empty.run && empty.why === 'security surface unknown', 'an empty changed-file list is a failed read, so the pass runs', JSON.stringify(empty))
     }

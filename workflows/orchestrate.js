@@ -187,7 +187,7 @@ const securityPipeline = (pr) =>
 // facts that would decide it were not read.
 function securitySurface(changedPaths, diffSignals, changedFiles) {
   // An open PR changes at least one file: an empty list is a failed read, so unknown.
-  const listed = Array.isArray(changedPaths) ? changedPaths.filter((p) => typeof p === 'string' && p) : []
+  const listed = Array.isArray(changedPaths) ? [...new Set(changedPaths.filter((p) => typeof p === 'string' && p))] : []
   const paths = listed.length ? listed : null
   // Fewer paths than the PR's own count is a cut list (a 100- or 3000-file cap), and no count
   // cannot rule that out: the unread paths may be the surface, so the paths are not known.
