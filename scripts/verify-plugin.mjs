@@ -2770,7 +2770,7 @@ console.log('\n== bench/ and scripts/bench-*.mjs ==')
         const opt = (k, d) => (a.includes(k) ? a[a.indexOf(k) + 1] : d)
         const pick = (m, state) => JSON.stringify([...m].filter(([, x]) => state === 'all' || x.state === state).map(([number, x]) => ({ number, title: x.title })))
         const [cmd, sub] = a
-        if (cmd === 'issue' && sub === 'create') { const n = st.next++; st.issues.set(n, { title: opt('--title'), state: 'open' }); return `https://git.example/o/s/issues/${n}` }
+        if (cmd === 'issue' && sub === 'create') { const n = st.next++; st.issues.set(n, { title: opt('--title'), state: 'open' }); return `https://github.com/o/s/issues/${n}` }
         if (cmd === 'issue' && sub === 'list') return pick(st.issues, opt('--state', 'open'))
         if (cmd === 'issue' && sub === 'close') { st.issues.get(Number(a[2])).state = 'closed'; return '' }
         if (cmd === 'issue' && sub === 'delete') { st.issues.delete(Number(a[2])); return '' }
