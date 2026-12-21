@@ -2989,6 +2989,35 @@ console.log('\n== the security phases in cost-report and findings-report ==')
   c(/gate is wider than this project needs/.test(sq) && /6 of 6/.test(sq) && /refuted by the challenge \(3 of 4\)/.test(sr) && frMod.suggestions(fewer).length === 0,
     'retro suggests a narrower gate when most auto passes found nothing, and names the challenge when most blocking findings were refuted; neither fires otherwise',
     `${sq} || ${sr}`)
+  // A re-check that was routed and did not return, and one that returned with a new blocking
+  // finding: built from the fully measured fixture, so the shapes are the workflow's.
+  const base = JSON.parse(readFileSync(join(SEC, 'measured.json'), 'utf8'))
+  const withRecheck = (edit) => { const d = JSON.parse(JSON.stringify(base)); edit(d.batches[0].prs[0].security.recheck); return d }
+  const lostRe = withRecheck((r) => { r.completed = false; r.closed = null; r.findings = null })
+  const newRe = withRecheck((r) => { r.findings = [{ severity: 'high', location: 'src/a.js:1', summary: 'Synthetic: new.', blocking: true, source: 'security' }, { severity: 'low', location: 'src/b.js:1', summary: 'Synthetic: minor.', blocking: false, source: 'security' }] })
+  const lostRun = crMod.summarise([{ id: 'lost-recheck.json', data: lostRe }]).runs[0]
+  const lostRows = lostRun.rows.filter((r) => r.phase === 'Security re-check'), lostText = crMod.render(crMod.summarise([{ id: 'lost-recheck.json', data: lostRe }]))
+  c(lostRows.length === 1 && lostRows[0].securityDidNotReturn === true && lostRows[0].findings === 'n/a'
+    && lostRun.rows.filter((r) => r.phase === 'Security review').every((r) => !r.securityDidNotReturn)
+    && /Security re-check .*SECURITY RE-CHECK DID NOT RETURN/.test(lostText) && !/SECURITY REVIEW DID NOT RETURN/.test(lostText),
+  'a re-check that was routed and did not return prints SECURITY RE-CHECK DID NOT RETURN with findings n/a, and the pass itself is not flagged', JSON.stringify(lostRows))
+  const lostFr = frMod.summarise([lostRe]).security, newFr = frMod.summarise([newRe]).security
+  c(lostFr.recheckNotReturned === 1 && lostFr.recheckBlockingSent === 0 && lostFr.notReturned === 0
+    && /did not return +0 security passes, 1 re-check /.test(frMod.render(frMod.summarise([lostRe]))),
+  'retro counts a re-check that did not return, apart from a pass that did not return, and prints it', JSON.stringify(lostFr))
+  c(newFr.recheckNewBlocking === 1 && newFr.recheckBlockingSent === 1 && newFr.recheckNotClosed === 1
+    && /not closed at re-check +1 of 1 blocking findings sent to a fix; 1 new blocking/.test(frMod.render(frMod.summarise([newRe]))),
+  'retro counts only the blocking findings a re-check raised as new, and prints them', JSON.stringify(newFr))
+  // The auto-only share: a --security on pass that found nothing is not evidence the gate is wide.
+  const onQuiet = frMod.summarise(one(Array.from({ length: 6 }, () => pr({ mode: 'on', ran: true, completed: true, why: '--security on', findings: [] }))))
+  const mixed = frMod.summarise(one([pr({ mode: 'on', ran: true, completed: true, why: '--security on', findings: [] }), pr({ mode: 'auto', ran: true, completed: true, why: 'surface: injection', findings: [] })])).security
+  c(onQuiet.security.autoCompleted === 0 && onQuiet.security.autoFoundNothing === 0 && frMod.suggestions(onQuiet).length === 0
+    && mixed.autoCompleted === 1 && mixed.autoFoundNothing === 1 && /auto passes that found nothing +1 of 1/.test(frMod.render(frMod.summarise(one([pr({ mode: 'on', ran: true, completed: true, why: 'x', findings: [] }), pr({ mode: 'auto', ran: true, completed: true, why: 'x', findings: [] })])))),
+  'only auto passes count toward "found nothing" and the wider-gate suggestion: six --security on passes that found nothing suggest nothing', JSON.stringify(mixed))
+  const reasons = frMod.summarise(one([pr({ mode: 'auto', ran: true, completed: true, why: 'surface: injection in 3 changed files', findings: [] }), pr({ mode: 'auto', ran: true, completed: true, why: 'surface: injection in 9 changed files', findings: [] }), pr({ mode: 'on', ran: true, completed: true, why: '--security on', findings: [] })]))
+  c(reasons.security.inReasons?.['surface: injection in <n> changed files'] === 2 && reasons.security.inReasons?.['--security on'] === 1
+    && /why gated in +.*surface: injection in <n> changed files/.test(frMod.render(reasons)),
+  'retro counts why each PR was gated in, with the file count dropped so one reason is counted once', JSON.stringify(reasons.security.inReasons))
   c(Array.isArray(cr.runs) && 'security' in (cr.totals || {}) && runOf('did-not-return.json').rows.some((r) => r.securityDidNotReturn === true) && 'security' in fr,
     '--json of both scripts carries the new fields: cost-report totals.security and rows[].securityDidNotReturn, findings-report security')
   const doc = (f) => readFileSync(join(ROOT, f), 'utf8')
