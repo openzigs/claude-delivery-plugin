@@ -37,6 +37,7 @@ If you want a phase to definitely happen, run the workflow.
 | Phase | Agent | Notes |
 |---|---|---|
 | Implement | `delivery:code-issue` | TDD, coverage, branch, PR, CI watch — for each issue in the batch, in order. Also reports each issue's story points and labels and each PR's diff size as structured output |
+| Security gate | `delivery:triage` | Only with `--security auto`: one read-only dispatch per PR on Haiku at `low` effort reads its changed paths, `changedFiles`, labels and diff keywords with fixed commands; the workflow routes the security review on them |
 | Security review | `delivery:security-review` | Only with `--security on`: one attack pass per PR, before its review (and before a `--batch-review` batch review). Read-only. Its findings, each with an `exploit`, join the review's findings, so a blocking one alone starts a fix |
 | Review | `delivery:code-review` | Independent read of each PR; publishes inline comments, and returns its findings as structured output with a `blocking` flag. **Light** or **full** scope depending on the change's risk (below) |
 | Fix | `delivery:code-issue` | Only if the review flagged a blocking finding. Returns structured output: each finding `changed` (with its test), each `declined` (with the reason), and whether the `gates` passed and the fix is pushed |
@@ -111,9 +112,9 @@ rather than assumed:
 | `models` | each PR | The model of each phase that ran (`session model` when inherited) |
 | `effort` | each PR | The effort passed to each phase that ran: `implement`, `review`, and `fix` / `rereview` when they ran. Always `high` or `medium`; results from before 0.8.0 show `inherit` where no effort was set |
 | `implementEffort`, `implementEffortWhy` | each batch | The effort the batch's implementer ran at, and why: the small tier with or without `--small-effort`, or not the small tier. Recorded even when no PR was opened. The cost-report shows both on the Implement row |
-| `outputTokens` | each PR: `security` (only when the pass ran), `review`, `fix`, `rereview`; each batch: `implement` | Output tokens per phase, as the difference in `budget.spent()` around that agent call. `null` when the runtime provides no `budget` |
+| `outputTokens` | each PR: `gate` (only with `--security auto`), `security` (only when the pass ran), `review`, `fix`, `rereview`; each batch: `implement` | Output tokens per phase, as the difference in `budget.spent()` around that agent call. `null` when the runtime provides no `budget` |
 | `findingCounts` | each PR | `{ review, rereview }`, each a count per severity (`critical`, `high`, `medium`, `low`, `nit`) from the review's structured output, after low-confidence findings are dropped. `rereview` is `null` when no re-review ran. With `--security on`, also `security`: the pass's findings per severity, or `null` (never zeros) when the pass did not return |
-| `security` | each PR | `{ mode, ran, why, surface, completed, coverage, findings }`. `surface` is what `--security auto` classified: sorted categories, `[]` for none, `null` when unknown or not asked. `completed: false` means the pass was routed and returned nothing: that PR has **not** been security-reviewed. `coverage` is `diff` or `partial` (then `notRead` lists what it skipped). `models.security` and `effort.security` (session model, `high`) are recorded when it ran |
+| `security` | each PR | `{ mode, ran, why, surface, completed, coverage, findings }`. `surface` is what `--security auto` classified: sorted categories, `[]` for none, `null` when unknown or not asked. `completed: false` means the pass was routed and returned nothing: that PR has **not** been security-reviewed. `coverage` is `diff` or `partial` (then `notRead` lists what it skipped). `models.security` and `effort.security` (session model, `high`) are recorded when it ran, and `models.gate` and `effort.gate` (`haiku`, `low`) whenever the `--security auto` gate was dispatched |
 | `securityCompleted` | the run | `true` when every security pass that was routed returned, `false` when one did not, `null` when none was routed |
 | `suppressedFindings` | each PR | How many non-blocking findings the review and re-review rated below confidence 50 and the workflow dropped before the fix pass. A blocking finding is never dropped, whatever its confidence. The cost-report shows it on the PR's Review row and in its totals |
 
@@ -224,16 +225,24 @@ its `next` field.
 | `--triage` | The same Haiku dispatch for the issues you named: a batch whose every issue is ≤ 2 points is implemented on the small tier without `--points`; closed issues are left out; an open PR and an owner-only criterion are reported | An earlier sizing agent cost more than it saved. On 1,589 real PRs 56% had no points line and 97% of implementers ran on the session model, so it may pay now; a replay has to show it |
 | `--per-issue` | One implementer per issue of a batch, in turn, each told the branches of the earlier ones | A real implementer's context reaches a median 385k tokens by the end of one issue and every later turn re-reads it, so a shared context looks dearer than a fresh start. That is an inference from single-issue runs, not a comparison |
 | `--e2e` | `delivery:e2e-test` writes Playwright specs for each PR whose issue carries a UI label, before its review | It needs a Playwright setup in the project and adds an agent per UI PR |
-| `--security auto` | The same pass, only for a PR with a security surface (below); a skipped PR costs nothing and has no `outputTokens.security` | Unmeasured, like `on`; the keyword and path lists are a starting set, not a measured one |
+| `--security auto` | The same pass, only for a PR with a security surface (below); a skipped PR costs only the haiku gate read (`outputTokens.gate`) and has no `outputTokens.security` | Unmeasured, like `on`; the keyword and path lists are a starting set, not a measured one |
 | `--security on` | `delivery:security-review` attacks each PR's diff before its review, on the session model at `high` effort, and its findings join the review's in the fix loop. It reads the diff with `gh` and writes nothing. `--security off` is the same as no flag | Unmeasured: it adds an agent per PR, and no eval has yet shown what it finds that the review's own security step misses |
 
 **How `--security auto` decides (opt-in).** The attack pass runs only for a PR with a security surface. The workflow decides it from facts
-the implementer reads with fixed commands in its usual batched call: the PR's changed paths, and
-the security keywords on its added and removed lines (one `gh pr diff | grep` pipeline the prompt
-spells out; removing a permission check counts).
+read by a gate of its own, never by the implementer whose diff the pass attacks: one
+`delivery:triage` dispatch per PR on Haiku at `low` effort (phase *Security gate*, label
+`gate:<issue>`, or `gate:pr<n>` with `--pr`) runs fixed commands only. They give the PR's changed
+paths (`gh api repos/{owner}/{repo}/pulls/<pr>/files --paginate`, so no list is cut at 100), its
+`changedFiles` and labels (`gh pr view --json changedFiles,labels`), and the security keywords on
+its added and removed lines (one `gh pr diff | grep` pipeline; removing a permission check counts).
+The labels checked are the issue's, as the implementer reported them, and the PR's, as the gate
+read them: a label on either runs the pass.
 In order: a label containing `secur`, `auth`, `privacy`, `payment` or `billing` runs it; facts that
-could not be read run it, a diff `gh` could not return and an empty list of changed files included (`security surface unknown`: **unknown means run**); a path or keyword in
-any category runs it (`surface: <categories>`); anything else is skipped at no token cost
+could not be read run it, a gate that returned nothing or malformed facts, a diff `gh` could not
+return, an empty list of changed files and fewer paths than `changedFiles` (or no count) included
+(`security surface unknown`: **unknown means run**); a path or keyword in
+any category runs it (`surface: <categories>`); anything else skips the attack pass, at the cost
+of the haiku gate read alone
 (`no security surface in <n> changed files`). The categories are `access-control` (auth, session
 and token paths, and request handlers, routes and controllers, because a missing authorisation
 check has no keyword of its own), `injection`, `ssrf`, `path-traversal`, `secrets`, `crypto`,
@@ -241,7 +250,9 @@ check has no keyword of its own), `injection`, `ssrf`, `path-traversal`, `secret
 and `dependency` (a changed manifest; a lockfile alone is not a surface). Documentation, images
 and lockfiles contribute nothing, so a change made only of them is skipped whatever words it adds.
 The result records `security.why` and `security.surface` for every PR, skipped or not, and the
-attack prompt lists the matched paths first. `--pr` has no implementer facts, so each PR runs.
+attack prompt lists the matched paths first. `--pr` gets the same gate and routes on its facts. With
+`off` or `on` no gate is dispatched, and in every mode the implementer's prompt and schema are the
+ones with no flag.
 
 To compare one of them on your own repository, run a ref twice with
 `bench-run.mjs --orchestrate-args "--per-issue"` (see [benchmarks](benchmarks.md)).
@@ -403,7 +414,7 @@ example of this — it can dispatch `delivery:code-issue` and `delivery:code-rev
 | `delivery:e2e-test` | There is user-visible behaviour to lock down | Playwright specs; MCP optional, CLI fallback |
 | `delivery:ui-vision` | "Walk through the UI", "reproduce this visually" | **Requires the Playwright MCP server.** Writes no tests |
 | `delivery:land` | Never directly: `/delivery:land` dispatches it, one PR at a time | Writes only what a merge from the base requires. Never force-pushes, bypasses a check, or deletes a branch; merges only in Merge mode |
-| `delivery:triage` | Never directly: `/delivery:orchestrate --triage` or `--epic` dispatches it | Holds `Bash` only. Reports issue facts as written; estimates and changes nothing. Runs on Haiku at low effort |
+| `delivery:triage` | Never directly: `/delivery:orchestrate --triage`, `--epic` or `--security auto` dispatches it | Holds `Bash` only. Reports issue facts, and a PR's security gate facts, as written; estimates and changes nothing. Runs on Haiku at low effort |
 | `delivery:security-review` | Never directly: only the workflow dispatches it (no workflow does yet) | Read-only: `disallowedTools: Write, Edit`; never runs the project's code, tests or installers, never publishes. Reports only what the diff introduces, each finding with an exploit |
 | `delivery:security-challenge` | Never directly: only the workflow dispatches it (no workflow does yet) | Read-only, with the same rules. Gets each finding's location, severity, category and summary, never the reasoning; refutes only on a cited `file:line` |
 

@@ -231,13 +231,18 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
   `--security off` is the same as no flag. **Unmeasured**: it adds an agent per PR, and no eval
   has yet shown what it finds that the review's own security step misses.
 - **`--security auto`** (opt-in, also unmeasured): the attack pass runs only for a PR with a security surface. The workflow decides it from facts
-  the implementer reads with fixed commands in its usual batched call: the PR's changed paths, and
-  the security keywords on its added and removed lines (one `gh pr diff | grep` pipeline the prompt
-  spells out; removing a permission check counts).
+  read by a gate of its own, never by the implementer whose diff the pass attacks: one
+  `delivery:triage` dispatch per PR on Haiku at `low` effort (phase *Security gate*, label
+  `gate:<issue>`) runs fixed commands only. They give the PR's changed paths, paged through the
+  API so no list is cut at 100, its `changedFiles` and labels, and the security keywords on its
+  added and removed lines (one `gh pr diff | grep` pipeline; removing a permission check counts).
+  The labels checked are the issue's and the PR's together, so a label on either runs the pass.
   In order: a label containing `secur`, `auth`, `privacy`, `payment` or `billing` runs it; facts that
-  could not be read run it, a diff `gh` could not return and an empty list of changed files included
+  could not be read run it, a gate that returned nothing, a diff `gh` could not return, an empty
+  list of changed files and fewer paths than `changedFiles` (or no count) included
   (`security surface unknown`: **unknown means run**); a path or keyword in
-  any category runs it (`surface: <categories>`); anything else is skipped at no token cost
+  any category runs it (`surface: <categories>`); anything else skips the attack pass, at the cost
+of the haiku gate read alone
   (`no security surface in <n> changed files`). The categories are `access-control` (auth, session
   and token paths, and request handlers, routes and controllers, because a missing authorisation
   check has no keyword of its own), `injection`, `ssrf`, `path-traversal`, `secrets`, `crypto`,
@@ -245,7 +250,9 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
   and `dependency` (a changed manifest; a lockfile alone is not a surface). Documentation, images
   and lockfiles contribute nothing, so a change made only of them is skipped whatever words it adds.
   The result records `security.why` and `security.surface` for every PR, skipped or not, and the
-  attack prompt lists the matched paths first. `--pr` has no implementer facts, so each PR runs.
+  attack prompt lists the matched paths first. `--pr` gets the same gate, so it routes on the same facts.
+  With `off` or `on` no gate is dispatched, and with any mode the implementer's prompt and schema are
+  the ones with no flag.
 
 **Model and effort per phase:**
 
@@ -257,6 +264,7 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
 | Re-review | Sonnet; escalated to the session model at full scope if the first review was light and still blocked, or if the fix is over 5 files / 150 lines | `medium`, or `high` when escalated |
 | Triage (`--triage`, `--epic`) | Haiku | `low` |
 | E2E tests (`--e2e`) | The batch's implement model | The batch's implement effort |
+| Security gate (`--security auto`) | Haiku | `low` |
 | Security review (`--security on`) | The session model | `high` |
 
 **Batches.** Space-separated issues are one batch for one implementer — use it for related
@@ -486,7 +494,7 @@ entry records:
 |---|---|
 | `models` | The model of each phase that ran (`session model` when inherited) |
 | `effort` | The effort passed to each phase that ran (`high` or `medium`; runs from before 0.8.0 show `inherit`) |
-| `outputTokens` | Output tokens of `review`, and of `security` / `fix` / `rereview` when they ran; `null` when the runtime gave no budget |
+| `outputTokens` | Output tokens of `review`, and of `gate` / `security` / `fix` / `rereview` when they ran; `null` when the runtime gave no budget |
 | `findingCounts` | `{ review, rereview }`, each a count per severity: `critical`, `high`, `medium`, `low`, `nit`; plus `security` when that pass ran (`null` if it did not return) |
 | `security` | `{ mode, ran, why, surface, completed, coverage, findings }` of the `--security` pass; `surface` is the `auto` gate's sorted categories (`[]` for none, `null` when unknown or not asked); `completed: false` means the PR has not been security-reviewed |
 | `suppressedFindings` | Non-blocking findings dropped for a confidence below 50; blocking findings are never dropped |
@@ -524,7 +532,7 @@ words ("review PR 88"), but then the main model decides whether to use it.
 | `delivery:e2e-test` | Writes Playwright specs mapped to acceptance criteria | By `/delivery:orchestrate --e2e`; directly; or by `delivery:code-issue` for UI work |
 | `delivery:ui-vision` | Drives a real headed browser through a running app and files what it finds. Writes no tests | Directly ("walk through the settings page") |
 | `delivery:land` | Brings one reviewed PR up to date with its base, resolves conflicts, re-runs gates and CI; merges only in Merge mode. Never force-pushes or bypasses a check | By `/delivery:land` |
-| `delivery:triage` | Reads issues and reports their state, story points, labels, open PR, dependencies and owner-only criteria, exactly as written. Read-only | By `/delivery:orchestrate` with `--triage` or `--epic` |
+| `delivery:triage` | Reads issues and reports their state, story points, labels, open PR, dependencies and owner-only criteria, exactly as written; for the security gate, a PR's changed paths, labels and diff keywords. Read-only | By `/delivery:orchestrate` with `--triage`, `--epic` or `--security auto` |
 | `delivery:security-review` | Attacks one PR's diff and reports only what the diff introduces, each finding with an exploit. Read-only: never runs the project's code, publishes or edits | Only by the workflow, never directly. No workflow dispatches it yet |
 | `delivery:security-challenge` | Given security findings without their reasoning, tries to disprove each from the code; refutes only on a cited `file:line`. Read-only, like the attack agent | Only by the workflow, never directly. No workflow dispatches it yet |
 
@@ -601,6 +609,8 @@ its own.
 - **Security pass (`--security on` only):** `delivery:security-review` reads each PR's diff and
   the code around it with your `gh` login, and writes nothing: no review, comment or file. It
   never runs the project's code.
+- **Security gate (`--security auto` only):** `delivery:triage` reads each PR's changed files,
+  labels and diff with your `gh` login, and writes nothing.
 - **In a browser:** `delivery:e2e-test` and `delivery:ui-vision` drive a browser through the
   Playwright MCP server, against the app you point them at.
 - **On your machine:** the bundled scripts (`scripts/*.mjs`) are plain Node with no dependencies.
@@ -674,6 +684,19 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.13.1
+
+- **`--security auto` reads its own facts.** The changed paths, `changedFiles`, the PR's labels and
+  the diff keywords now come from one read-only `delivery:triage` dispatch per PR on Haiku
+  (`gate:<issue>`, phase *Security gate*), not from the implementer whose diff the pass attacks. The
+  implementer's prompt and schema are now the same in every mode. `--pr` gets the same gate instead
+  of always running. A gate that returns nothing, fewer paths than `changedFiles`, or no count means
+  unknown, so the pass runs: a PR over 100 files is no longer judged on its first 100. The PR's
+  labels join the issue's. Each PR records `outputTokens.gate`, `models.gate` and `effort.gate`,
+  and the cost-report shows a *Security gate* row.
+- The verifier's check that the challenge agent never reads reviews now also catches the -ing form
+  ("start by reading the review comments").
 
 ### What changed in 0.13.0
 
