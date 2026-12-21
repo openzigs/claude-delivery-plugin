@@ -253,6 +253,15 @@ of the haiku gate read alone
   attack prompt lists the matched paths first. `--pr` gets the same gate, so it routes on the same facts.
   With `off` or `on` no gate is dispatched, and with any mode the implementer's prompt and schema are
   the ones with no flag.
+- **The security challenge** (with `--security on` or `auto`): when the attack pass returns a
+  blocking finding, `delivery:security-challenge` tries to disprove each blocking finding (phase
+  *Security challenge*, one dispatch per PR, on Sonnet at `high` effort whatever `--small-model`
+  says), given its location, severity, category and summary only, never the exploit. A finding is
+  refuted only when the verdict is `refuted` and its evidence cites a `file:line`: it then becomes
+  `blocking: false` and `refuted: true`, is never sent to the fix, and stays in `security.findings`
+  so it is still visible. `stands`, `unsure`, a missing index or no answer at all leave it blocking.
+  With no blocking security finding nothing is dispatched. The result records `security.challenge`
+  and `outputTokens.challenge`.
 
 **Model and effort per phase:**
 
@@ -266,6 +275,7 @@ of the haiku gate read alone
 | E2E tests (`--e2e`) | The batch's implement model | The batch's implement effort |
 | Security gate (`--security auto`) | Haiku | `low` |
 | Security review (`--security on`) | The session model | `high` |
+| Security challenge (a blocking security finding) | Sonnet, whatever `--small-model` says | `high` |
 
 **Batches.** Space-separated issues are one batch for one implementer — use it for related
 issues that touch the same code. Each issue still gets its own branch and PR, and its own
@@ -494,9 +504,9 @@ entry records:
 |---|---|
 | `models` | The model of each phase that ran (`session model` when inherited) |
 | `effort` | The effort passed to each phase that ran (`high` or `medium`; runs from before 0.8.0 show `inherit`) |
-| `outputTokens` | Output tokens of `review`, and of `gate` / `security` / `fix` / `rereview` when they ran; `null` when the runtime gave no budget |
+| `outputTokens` | Output tokens of `review`, and of `gate` / `security` / `challenge` / `fix` / `rereview` when they ran; `null` when the runtime gave no budget |
 | `findingCounts` | `{ review, rereview }`, each a count per severity: `critical`, `high`, `medium`, `low`, `nit`; plus `security` when that pass ran (`null` if it did not return) |
-| `security` | `{ mode, ran, why, surface, completed, coverage, findings }` of the `--security` pass; `surface` is the `auto` gate's sorted categories (`[]` for none, `null` when unknown or not asked); `completed: false` means the PR has not been security-reviewed |
+| `security` | `{ mode, ran, why, surface, completed, coverage, findings, challenge }` of the `--security` pass; `surface` is the `auto` gate's sorted categories (`[]` for none, `null` when unknown or not asked); `completed: false` means the PR has not been security-reviewed. `security.challenge` is `{ ran, completed, challenged, refuted }`; a refuted finding has `refuted: true` and `blocking: false` and stays in `security.findings` |
 | `suppressedFindings` | Non-blocking findings dropped for a confidence below 50; blocking findings are never dropped |
 | `stillBlocking` | After a re-review: `true` if blocking findings remain, `false` if not; `null` when no re-review ran |
 | `awaiting` | Who else must act on a blocker: `owner`, `wait`, both, or `[]` |
@@ -533,8 +543,8 @@ words ("review PR 88"), but then the main model decides whether to use it.
 | `delivery:ui-vision` | Drives a real headed browser through a running app and files what it finds. Writes no tests | Directly ("walk through the settings page") |
 | `delivery:land` | Brings one reviewed PR up to date with its base, resolves conflicts, re-runs gates and CI; merges only in Merge mode. Never force-pushes or bypasses a check | By `/delivery:land` |
 | `delivery:triage` | Reads issues and reports their state, story points, labels, open PR, dependencies and owner-only criteria, exactly as written; for the security gate, a PR's changed paths, labels and diff keywords. Read-only | By `/delivery:orchestrate` with `--triage`, `--epic` or `--security auto` |
-| `delivery:security-review` | Attacks one PR's diff and reports only what the diff introduces, each finding with an exploit. Read-only: never runs the project's code, publishes or edits | Only by the workflow, never directly. No workflow dispatches it yet |
-| `delivery:security-challenge` | Given security findings without their reasoning, tries to disprove each from the code; refutes only on a cited `file:line`. Read-only, like the attack agent | Only by the workflow, never directly. No workflow dispatches it yet |
+| `delivery:security-review` | Attacks one PR's diff and reports only what the diff introduces, each finding with an exploit. Read-only: never runs the project's code, publishes or edits | Only by the workflow, never directly: `/delivery:orchestrate --security on` or `auto` |
+| `delivery:security-challenge` | Given security findings without their reasoning, tries to disprove each from the code; refutes only on a cited `file:line`. Read-only, like the attack agent | Only by the workflow, never directly: `/delivery:orchestrate` when the attack pass returns a blocking finding |
 
 ### Skills
 
@@ -611,6 +621,8 @@ its own.
   never runs the project's code.
 - **Security gate (`--security auto` only):** `delivery:triage` reads each PR's changed files,
   labels and diff with your `gh` login, and writes nothing.
+- **Security challenge (a blocking security finding only):** `delivery:security-challenge` reads
+  the PR's diff and the code each finding names, and writes nothing.
 - **In a browser:** `delivery:e2e-test` and `delivery:ui-vision` drive a browser through the
   Playwright MCP server, against the app you point them at.
 - **On your machine:** the bundled scripts (`scripts/*.mjs`) are plain Node with no dependencies.
@@ -684,6 +696,18 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.14.0
+
+- **The security challenge.** With `--security on` or `auto`, a PR whose attack pass returns a
+  blocking finding gets one `delivery:security-challenge` dispatch (phase *Security challenge*, on
+  Sonnet at `high` effort, whatever `--small-model` says). It sees each blocking finding's
+  location, severity, category and summary, never the exploit, and a finding it refutes with
+  evidence that cites a `file:line` becomes `blocking: false`, `refuted: true`: it is not sent to
+  the fix and stays in `security.findings`. Anything else, a challenge that returns nothing
+  included, leaves the finding blocking. With no blocking security finding nothing is dispatched.
+  Each PR records `security.challenge`, `outputTokens.challenge`, `models.challenge` and
+  `effort.challenge`, and the cost-report shows a *Security challenge* row. Unmeasured.
 
 ### What changed in 0.13.1
 

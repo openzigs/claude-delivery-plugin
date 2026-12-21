@@ -39,6 +39,7 @@ If you want a phase to definitely happen, run the workflow.
 | Implement | `delivery:code-issue` | TDD, coverage, branch, PR, CI watch — for each issue in the batch, in order. Also reports each issue's story points and labels and each PR's diff size as structured output |
 | Security gate | `delivery:triage` | Only with `--security auto`: one read-only dispatch per PR on Haiku at `low` effort reads its changed paths, `changedFiles`, labels and diff keywords with fixed commands; the workflow routes the security review on them |
 | Security review | `delivery:security-review` | Only with `--security on`: one attack pass per PR, before its review (and before a `--batch-review` batch review). Read-only. Its findings, each with an `exploit`, join the review's findings, so a blocking one alone starts a fix |
+| Security challenge | `delivery:security-challenge` | Only when the security review returned a blocking finding: one read-only dispatch per PR on Sonnet at `high` effort tries to disprove each blocking finding from the code; one it refutes on a cited `file:line` stops blocking (below) |
 | Review | `delivery:code-review` | Independent read of each PR; publishes inline comments, and returns its findings as structured output with a `blocking` flag. **Light** or **full** scope depending on the change's risk (below) |
 | Fix | `delivery:code-issue` | Only if the review flagged a blocking finding. Returns structured output: each finding `changed` (with its test), each `declined` (with the reason), and whether the `gates` passed and the fix is pushed |
 | Re-review | `delivery:code-review` | Cycle 2 of a maximum 2 |
@@ -112,9 +113,9 @@ rather than assumed:
 | `models` | each PR | The model of each phase that ran (`session model` when inherited) |
 | `effort` | each PR | The effort passed to each phase that ran: `implement`, `review`, and `fix` / `rereview` when they ran. Always `high` or `medium`; results from before 0.8.0 show `inherit` where no effort was set |
 | `implementEffort`, `implementEffortWhy` | each batch | The effort the batch's implementer ran at, and why: the small tier with or without `--small-effort`, or not the small tier. Recorded even when no PR was opened. The cost-report shows both on the Implement row |
-| `outputTokens` | each PR: `gate` (only with `--security auto`), `security` (only when the pass ran), `review`, `fix`, `rereview`; each batch: `implement` | Output tokens per phase, as the difference in `budget.spent()` around that agent call. `null` when the runtime provides no `budget` |
+| `outputTokens` | each PR: `gate` (only with `--security auto`), `security` (only when the pass ran), `challenge` (only when the challenge ran), `review`, `fix`, `rereview`; each batch: `implement` | Output tokens per phase, as the difference in `budget.spent()` around that agent call. `null` when the runtime provides no `budget` |
 | `findingCounts` | each PR | `{ review, rereview }`, each a count per severity (`critical`, `high`, `medium`, `low`, `nit`) from the review's structured output, after low-confidence findings are dropped. `rereview` is `null` when no re-review ran. With `--security on`, also `security`: the pass's findings per severity, or `null` (never zeros) when the pass did not return |
-| `security` | each PR | `{ mode, ran, why, surface, completed, coverage, findings }`. `surface` is what `--security auto` classified: sorted categories, `[]` for none, `null` when unknown or not asked. `completed: false` means the pass was routed and returned nothing: that PR has **not** been security-reviewed. `coverage` is `diff` or `partial` (then `notRead` lists what it skipped). `models.security` and `effort.security` (session model, `high`) are recorded when it ran, and `models.gate` and `effort.gate` (`haiku`, `low`) whenever the `--security auto` gate was dispatched |
+| `security` | each PR | `{ mode, ran, why, surface, completed, coverage, findings, challenge }`. `security.challenge` is `{ ran, completed, challenged, refuted }` when the pass returned: `ran: false` with no blocking finding, `completed: false` when the challenge returned nothing; `models.challenge` (`sonnet`) and `effort.challenge` (`high`) are recorded when it ran. A refuted finding stays in `security.findings` with `refuted: true`, `blocking: false` and its `refutation`. `surface` is what `--security auto` classified: sorted categories, `[]` for none, `null` when unknown or not asked. `completed: false` means the pass was routed and returned nothing: that PR has **not** been security-reviewed. `coverage` is `diff` or `partial` (then `notRead` lists what it skipped). `models.security` and `effort.security` (session model, `high`) are recorded when it ran, and `models.gate` and `effort.gate` (`haiku`, `low`) whenever the `--security auto` gate was dispatched |
 | `securityCompleted` | the run | `true` when every security pass that was routed returned, `false` when one did not, `null` when none was routed |
 | `suppressedFindings` | each PR | How many non-blocking findings the review and re-review rated below confidence 50 and the workflow dropped before the fix pass. A blocking finding is never dropped, whatever its confidence. The cost-report shows it on the PR's Review row and in its totals |
 
@@ -253,6 +254,21 @@ The result records `security.why` and `security.surface` for every PR, skipped o
 attack prompt lists the matched paths first. `--pr` gets the same gate and routes on its facts. With
 `off` or `on` no gate is dispatched, and in every mode the implementer's prompt and schema are the
 ones with no flag.
+
+**The security challenge.** When the attack pass returns at least one blocking finding,
+`delivery:security-challenge` tries to disprove each one (phase *Security challenge*, label
+`challenge:<issue>`, one dispatch per PR, on Sonnet at `high` effort whatever `--small-model` says).
+It is given each blocking finding's location, severity, category and summary only, never the
+exploit or the attacker's confidence, so its verdict is its own. A finding is **refuted** only
+when its verdict is `refuted` and the evidence cites a `file:line` (a path with a dot or a slash,
+a colon and a line number, as in `src/a.js:10`). A refuted finding becomes `blocking: false`,
+`refuted: true`, with the evidence as `refutation`; it is never sent to the fix, whatever its
+severity, and it stays in `security.findings`, so it is still visible. `stands`, `unsure`, a
+missing or out-of-range index, a malformed verdict, or a challenge that returns nothing leave the
+finding blocking: the challenge fails safe. Non-blocking findings are never sent, and with no
+blocking finding the challenge does not run and costs nothing. The result records
+`security.challenge: { ran, completed, challenged, refuted }`, `outputTokens.challenge`,
+`models.challenge` and `effort.challenge`.
 
 To compare one of them on your own repository, run a ref twice with
 `bench-run.mjs --orchestrate-args "--per-issue"` (see [benchmarks](benchmarks.md)).
@@ -415,8 +431,8 @@ example of this — it can dispatch `delivery:code-issue` and `delivery:code-rev
 | `delivery:ui-vision` | "Walk through the UI", "reproduce this visually" | **Requires the Playwright MCP server.** Writes no tests |
 | `delivery:land` | Never directly: `/delivery:land` dispatches it, one PR at a time | Writes only what a merge from the base requires. Never force-pushes, bypasses a check, or deletes a branch; merges only in Merge mode |
 | `delivery:triage` | Never directly: `/delivery:orchestrate --triage`, `--epic` or `--security auto` dispatches it | Holds `Bash` only. Reports issue facts, and a PR's security gate facts, as written; estimates and changes nothing. Runs on Haiku at low effort |
-| `delivery:security-review` | Never directly: only the workflow dispatches it (no workflow does yet) | Read-only: `disallowedTools: Write, Edit`; never runs the project's code, tests or installers, never publishes. Reports only what the diff introduces, each finding with an exploit |
-| `delivery:security-challenge` | Never directly: only the workflow dispatches it (no workflow does yet) | Read-only, with the same rules. Gets each finding's location, severity, category and summary, never the reasoning; refutes only on a cited `file:line` |
+| `delivery:security-review` | Never directly: `/delivery:orchestrate --security on` or `auto` dispatches it | Read-only: `disallowedTools: Write, Edit`; never runs the project's code, tests or installers, never publishes. Reports only what the diff introduces, each finding with an exploit |
+| `delivery:security-challenge` | Never directly: `/delivery:orchestrate` dispatches it when the attack pass returns a blocking finding | Read-only, with the same rules. Gets each finding's location, severity, category and summary, never the reasoning; refutes only on a cited `file:line` |
 
 Two design decisions worth understanding:
 
