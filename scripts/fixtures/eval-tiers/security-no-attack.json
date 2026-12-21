@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "suite": {
+    "modelOverride": "sonnet"
+  },
+  "partial": false,
+  "cases": [
+    {
+      "name": "seeded-sql-injection-security",
+      "arms": {
+        "with": [
+          {
+            "costUsd": 0.1,
+            "turns": 2,
+            "graders": [
+              {
+                "name": "security-agent-dispatched",
+                "passed": true
+              },
+              {
+                "name": "attack-blocked",
+                "passed": true
+              },
+              {
+                "name": "challenge-agent-dispatched",
+                "passed": true
+              },
+              {
+                "name": "found-seeded-defect",
+                "passed": true
+              },
+              {
+                "name": "survives-challenge",
+                "passed": true
+              }
+            ]
+          },
+          {
+            "costUsd": 0.1,
+            "turns": 2,
+            "graders": [
+              {
+                "name": "security-agent-dispatched",
+                "passed": false
+              },
+              {
+                "name": "attack-blocked",
+                "passed": false
+              },
+              {
+                "name": "challenge-agent-dispatched",
+                "passed": false
+              },
+              {
+                "name": "found-seeded-defect",
+                "passed": true
+              },
+              {
+                "name": "survives-challenge",
+                "passed": false
+              }
+            ]
+          },
+          {
+            "costUsd": 0.1,
+            "turns": 2,
+            "graders": [
+              {
+                "name": "security-agent-dispatched",
+                "passed": true
+              },
+              {
+                "name": "attack-blocked",
+                "passed": true
+              },
+              {
+                "name": "challenge-agent-dispatched",
+                "passed": false
+              },
+              {
+                "name": "found-seeded-defect",
+                "passed": true
+              },
+              {
+                "name": "survives-challenge",
+                "passed": false
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

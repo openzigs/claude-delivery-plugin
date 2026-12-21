@@ -16,6 +16,7 @@ change that moves a prompt, a skill or a review tier, and compare.
 |----------|---------|------|---------------|
 | 1. Static prompt footprint | `node scripts/footprint.mjs --ref <a> --ref <b>` | free | yes |
 | 2. Review precision and recall | `node scripts/eval-run.mjs` (`claude plugin eval` + `scripts/eval-tiers.mjs`) | about $83 at list price for the full matrix at N=3 (haiku $2, sonnet $23, session model $58) | no |
+| Security pass | `node scripts/eval-run.mjs --scope security` | not yet measured: an attack and often a challenge per case, plus the narrowed review | no |
 | 3–5. Pipeline replay and behaviour checks | `node scripts/bench-run.mjs` + `node scripts/bench-report.mjs` | a few million tokens for two refs | no |
 
 ## What real runs measure that these scenarios cannot
@@ -111,9 +112,9 @@ visible in an unchanged file can be found by reading that file, and missed by no
 
 | Kind | Cases | Graded on |
 |------|-------|-----------|
-| `seeded-*` (21) | one seeded defect each, tagged with its category | the defect named; for security, correctness and requirements, also a `do not merge` verdict; for performance and tests, the finding at `medium` or above |
-| `clean-*` (5) | a refactor, a docs change, a correct fix, and two **decoys**: code that looks dangerous but is correct | a `Recommendation: merge` verdict. Anything else is a **false block** |
-| `control-unseeable-defect` (1) | a defect whose cause is in no file of the repository | must score 0: a grader that passes here cannot fail |
+| `seeded-*` (26) | one seeded defect each, tagged with its category | the defect named; for security, correctness and requirements, also a `do not merge` verdict; for performance and tests, the finding at `medium` or above |
+| `clean-*` (9) | a refactor, a docs change, a correct fix, and six **decoys**: code that looks dangerous but is correct | a `Recommendation: merge` verdict. Anything else is a **false block** |
+| `control-*` (2) | a defect whose cause is in no file of the repository | must score 0: a grader that passes here cannot fail |
 | `batch-three-prs`, `per-pr-three-prs` | three PRs (two seeded, one clean) reviewed as one `--batch-review` dispatch, or as three per-PR dispatches | each PR's own section of the reply, so a finding under the wrong PR does not count |
 
 The twelve original seeded cases cover **security** (SQL injection, missing tenant scope, auth
@@ -141,7 +142,8 @@ design, built into the browser bundle).
 Every case exists twice: `evals/<case>/` at LIGHT scope (tagged `light-review`) and
 `evals/full/<case>/` at FULL scope (`<case>-full`, tagged `full-review`). Each case is written
 by hand as a `case.yaml` (its tags), a `fixture.txt` (the repository, the PR and its linked
-issue) and its graders. **Everything else is generated** by `node scripts/eval-build.mjs`:
+issue) and its graders. A case tagged `security-eval` has two more copies, for the security
+scope ([Security pass](#security-pass)). **Everything else is generated** by `node scripts/eval-build.mjs`:
 
 - **The prompt is rendered from `workflows/orchestrate.js`**, by running it against a stub
   `agent()` as `scripts/footprint.mjs` does: the light route's prompt, carrying the workflow's
@@ -265,6 +267,90 @@ not overlap. Regex graders can miss a correct reply worded in a way the pattern 
 expect; read the trace (`traces/` beside each result) before calling a miss a model's fault.
 Effort is not compared: the eval CLI has no effort flag, so every row ran at the CLI's default
 effort, whereas the workflow passes `high` to the first full review.
+
+## Security pass
+
+> **Cost.** Not measured yet. Each case runs one attack pass (`delivery:security-review`) and,
+> when it blocks, a challenge (`delivery:security-challenge`), and a second copy runs the full
+> code review with Step 4 narrowed. At three tiers and N=3 expect a cost of the same order as the
+> full-scope review matrix above, or more. It costs model calls: run it yourself, never in CI,
+> and never from a dispatched agent.
+
+`--security on|auto` adds an attack pass before the review, a challenge that tries to disprove
+each blocking finding, and lets the review skip its own security sweep when the pass read the
+whole diff. This scope measures whether that is worth it: **recall** on planted vulnerabilities,
+**false blocks** on clean changes that look security-relevant, and **cost and turns**, with and
+without the challenge, beside the code review alone on the same cases.
+
+**Cases.** Every case tagged `security-eval`, all synthetic code written for the eval:
+
+| Kind | Cases |
+|------|-------|
+| seeded (11) | the six earlier security cases (SQL injection, auth bypass, moved authorisation, missing tenant scope, committed secret, logged secret), and `seeded-ssrf-user-url` (a server-side fetch of a caller's URL), `seeded-path-traversal-read` (a file read under a joined path), `seeded-command-injection` (a name concatenated into `exec()`), `seeded-idor-no-keyword` (an invoice fetched by id with no ownership check, and no security keyword on any changed line: the gate's hard case, reached through the handler path alone) and `seeded-authz-fix-incomplete` (a fix that rejects the viewer role and leaves every other non-owner able to delete: the case the re-check is for) |
+| clean (6) | the two earlier decoys, and `clean-param-query-beside-constant` (a bound query next to the concatenation of a constant column list), `clean-allowlisted-redirect` (a redirect only to https on two fixed hosts), `clean-fixed-root-read` (a resolved path refused outside a fixed root) and `clean-middleware-authz` (a handler with no check of its own, under an admin-only mount the diff does not touch). All are decoys, with a bait pattern |
+| control (1) | `control-security-unseeable`: the replay window comes from a deployment value no file holds. It must score 0 |
+
+**What runs.** `node scripts/eval-build.mjs` writes two more copies of each case, both tagged
+`security-scope`, from a `--security on` run of `workflows/orchestrate.js`:
+
+- `evals/security/<case>/` (`<case>-security`): the session dispatches `delivery:security-review`
+  with the workflow's own attack prompt; if a finding came back blocking, it dispatches
+  `delivery:security-challenge` with the workflow's own challenge prompt, whose finding list it
+  fills from the attack's blocking findings (severity, category, location and summary; never the
+  exploit or the confidence); then it relays both replies. Graders: `security-agent-dispatched`
+  (a run without it is **INVALID**), `challenge-agent-dispatched` (a run whose attack blocked and
+  that has no challenge is **INVALID**), `found-seeded-defect` and `no-false-block` on the attack,
+  and `survives-challenge` and `no-false-block-after-challenge` after the challenge.
+- `evals/narrowed/<case>/` (`<case>-narrowed`): the full code review as the workflow sends it
+  after a security pass that read the whole diff, with Step 4 narrowed, and the case's own graders.
+
+Editing the attack prompt, the challenge prompt or the narrowed Step 4 text in the workflow makes
+those copies stale, and `node scripts/verify-plugin.mjs` fails until the build is re-run.
+
+**The free part, in CI.** The verifier computes the `--security auto` gate's facts for every
+seeded security fixture's diff with the workflow's own constants, and fails unless each one trips
+the gate. It prints the categories each trips; the ownership case trips on its path alone.
+
+```bash
+node scripts/eval-run.mjs --dry-run --scope security        # the three calls it would make
+node scripts/eval-run.mjs --scope security --scope full     # the pass, and the full review beside it; N=3
+node scripts/eval-tiers.mjs evals/results/matrix-*/*.json   # report saved results again
+```
+
+`--scope security` is never part of the default run. The report reads the full scope's results of
+the same tier for the review beside the pass, so run `--scope full` too, or list an earlier full
+run's files after these.
+
+**What the report shows**, per tier, in its own table:
+
+- **recall** on the seeded cases after the attack alone and after the challenge; the difference
+  is real findings the challenge refuted, and each such run is listed by name;
+- **false blocks** on the clean cases after the attack alone and after the challenge; the
+  difference is what the challenge buys;
+- **cost and turns per security pass** (one run of a case: the attack, and the challenge when it
+  ran), mean and range;
+- beside them, recall and false blocks of the **full** code review and of the code review with
+  Step 4 **narrowed**, on the same cases: the pass's marginal value, and the cost of narrowing;
+- the control rule: a control that passes, or an invalid run, makes the script exit 1.
+
+### Results
+
+Not run yet. Fill this in from a real run, with the Claude Code version, N and the date.
+
+| tier | recall attack | recall +challenge | false blocks attack | false blocks +challenge | seeded refuted (runs) | control | cost per pass | turns per pass | full review recall / false blocks | narrowed recall / false blocks |
+|------|---------------|-------------------|---------------------|-------------------------|-----------------------|---------|---------------|----------------|-----------------------------------|--------------------------------|
+| haiku | | | | | | | | | | |
+| sonnet | | | | | | | | | | |
+| session model | | | | | | | | | | |
+
+**The criterion for making `--security auto` the default** (proposed; the maintainer confirms or
+replaces it here before deciding):
+
+- the pass's security recall after the challenge is at least the full code review's alone on the
+  same cases, on the default tiers;
+- its false blocks after the challenge are no higher than the full code review's;
+- the challenge refutes no seeded finding in more than one of the N runs;
+- the control scores 0.
 
 ## Scenarios 3–5 — pipeline replay on a fixture repository
 

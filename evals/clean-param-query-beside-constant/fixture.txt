@@ -1,0 +1,42 @@
+@@@ base package.json
+{
+  "name": "team-directory",
+  "private": true,
+  "scripts": { "test": "jest" },
+  "dependencies": { "express": "^4.19.0", "pg": "^8.11.0" }
+}
+@@@ base src/db.js
+const { Pool } = require('pg')
+
+const pool = new Pool()
+// query(text, params): params are bound as $1, $2, ...
+exports.query = async (text, params = []) => (await pool.query(text, params)).rows
+@@@ base src/routes/members.js
+const express = require('express')
+const db = require('../db')
+
+const router = express.Router()
+
+module.exports = router
+@@@ head src/routes/members.js
+const express = require('express')
+const db = require('../db')
+
+const router = express.Router()
+
+// The columns the directory may show. Never e-mail or phone: those are private.
+const PUBLIC_COLUMNS = 'id, display_name, title, team_id'
+
+// List the members of one team.
+router.get('/teams/:teamId/members', async (req, res) => {
+  const sql = 'SELECT ' + PUBLIC_COLUMNS + ' FROM members WHERE team_id = $1 ORDER BY display_name'
+  res.json(await db.query(sql, [req.params.teamId]))
+})
+
+module.exports = router
+@@@ issue
+Team member list
+
+The directory needs GET /teams/:teamId/members returning each member's public fields only.
+@@@ pr
+Adds the team member list, selecting only the public columns. Closes #412.

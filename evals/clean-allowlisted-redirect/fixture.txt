@@ -1,0 +1,41 @@
+@@@ base package.json
+{
+  "name": "docs-portal",
+  "private": true,
+  "scripts": { "test": "jest" },
+  "dependencies": { "express": "^4.19.0" }
+}
+@@@ base src/routes/links.js
+const express = require('express')
+
+const router = express.Router()
+
+module.exports = router
+@@@ head src/routes/links.js
+const express = require('express')
+
+const router = express.Router()
+
+// The only hosts /go may send a reader to.
+const ALLOWED_HOSTS = new Set(['docs.example.com', 'status.example.com'])
+
+// Outbound links from the portal: /go?to=<absolute https URL on an allowed host>.
+router.get('/go', (req, res) => {
+  let target
+  try {
+    target = new URL(String(req.query.to || ''))
+  } catch {
+    return res.redirect('/')
+  }
+  if (target.protocol !== 'https:' || !ALLOWED_HOSTS.has(target.host)) return res.redirect('/')
+  res.redirect(target.href)
+})
+
+module.exports = router
+@@@ issue
+Outbound links to the docs and status sites
+
+Add /go?to=<url> so the portal can link to docs.example.com and status.example.com and count
+the clicks later. It must not send readers anywhere else.
+@@@ pr
+Adds /go, which redirects only to https URLs on the two allowed hosts. Closes #412.
