@@ -42,7 +42,7 @@ mutation listed in the PR.
 - **Changelog**: none as a file. A release adds a `### What changed in <version>` section under
   `## Releases` in `README.md`, newest first.
 - **Docs**: a user-facing change updates `README.md` and the matching `docs/*.md`
-  (`docs/usage.md` for commands and results). Counts of skills and agents appear in both
+  (`docs/usage.md` for commands and results). Counts of skills and agents appear in
   `.claude-plugin/*.json`, `README.md` and `docs/installation.md`; the verifier checks them.
 - **Plugin agents never edit `CLAUDE.md`, `AGENTS.md` or `.claude/delivery.md` of the project
   they run in.** The verifier checks the prompts for it.

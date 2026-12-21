@@ -26,10 +26,12 @@ const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s.leng
 
 // Everything read from the machine, as plain data, so assess() can be tested without one.
 export function gather(cwd, { gh = true, run = execFileSync } = {}) {
+  // Claude Code loads ./CLAUDE.md or ./.claude/CLAUDE.md as project instructions.
+  const rootMd = size(join(cwd, 'CLAUDE.md'))
+  const nestedMd = size(join(cwd, '.claude/CLAUDE.md'))
   const facts = {
-    // Claude Code loads ./CLAUDE.md or ./.claude/CLAUDE.md as project instructions.
-    claudeMd: size(join(cwd, 'CLAUDE.md')) ?? size(join(cwd, '.claude/CLAUDE.md')),
-    claudeMdAt: size(join(cwd, 'CLAUDE.md')) != null ? 'CLAUDE.md' : '.claude/CLAUDE.md',
+    claudeMd: rootMd ?? nestedMd,
+    claudeMdAt: rootMd != null ? 'CLAUDE.md' : nestedMd != null ? '.claude/CLAUDE.md' : null,
     agentsMd: size(join(cwd, 'AGENTS.md')),
     deliveryMd: size(join(cwd, '.claude/delivery.md')),
     allowRules: null,

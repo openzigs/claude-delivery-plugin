@@ -564,8 +564,11 @@ its own.
   reviews and comments, and create issues and labels (`/delivery:plan-epic`). Only
   `/delivery:land --merge` merges, and only a PR whose last review said merge. `gh` uses its own
   login; no token is read or sent anywhere else.
-- **On the web:** `delivery:research`, `delivery:code-planner` and the implementer may use
-  `WebSearch` and `WebFetch`, and the Tavily and Context7 MCP servers if you have them (below).
+- **On the web:** `delivery:research`, `delivery:code-planner`, the implementer and
+  `delivery:e2e-test` may use `WebFetch` (all but `delivery:e2e-test` also `WebSearch`), and the
+  Tavily and Context7 MCP servers if you have them (below).
+- **In a browser:** `delivery:e2e-test` and `delivery:ui-vision` drive a browser through the
+  Playwright MCP server, against the app you point them at.
 - **On your machine:** the bundled scripts (`scripts/*.mjs`) are plain Node with no dependencies.
   The ones the skills run read local files and make read-only `gh` queries. `/delivery:handoff`
   writes `.claude/handoff.md`. Nothing writes to your `CLAUDE.md`, `AGENTS.md`,
