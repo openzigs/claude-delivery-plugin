@@ -2901,7 +2901,9 @@ console.log('\n== scripts/cost-report.mjs ==')
 // The security pass's rows in cost-report and its block in findings-report (/delivery:retro), over
 // synthetic fixtures: attack, challenge and re-check all measured; auto skipping every PR; a pass
 // that did not return; and null tokens. Every older fixture must report byte for byte as it did
-// before these rows existed: scripts/fixtures/report-golden.json holds that output.
+// before these rows existed: scripts/fixtures/report-golden.json holds that output. Each key is
+// `<script> [--json] <fixture dir>`, each value that command's { status, stdout }. A change that
+// means to alter an older result's report regenerates the file the same way and says so in its PR.
 console.log('\n== the security phases in cost-report and findings-report ==')
 {
   const c = (cond, msg) => (cond ? ok(`security reports: ${msg}`) : bad(`security reports: ${msg}`))
