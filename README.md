@@ -573,8 +573,7 @@ its own.
 - **Maintainer tools, never run by a skill:** `scripts/bench-run.mjs` and `scripts/eval-run.mjs`
   start `claude` sessions (they cost model calls), and `bench-run.mjs` creates issues and labels
   in a scratch repository you name.
-- **Test data:** `evals/` and `bench/` hold small code samples with deliberately planted defects
-  (an SQL injection, a missing null check) for measuring the reviewer. The plugin never runs them.
+- **Test data:** `evals/` and `bench/` hold small code samples used to measure the reviewer. The plugin never runs them.
 
 ## MCP servers: what this plugin needs, and what it merely uses
 
