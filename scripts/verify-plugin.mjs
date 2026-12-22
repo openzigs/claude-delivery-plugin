@@ -52,6 +52,18 @@ import { spawnSync } from 'node:child_process'
 import { join, basename, dirname, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+// Child processes get only these non-secret variables, never the whole environment: a token in
+// the caller's environment has no business reaching a script under test.
+const CHILD_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'SystemRoot', 'SYSTEMROOT', 'USERPROFILE', 'COMSPEC', 'PATHEXT', 'CI']
+const childEnv = (extra = {}) => ({ ...Object.fromEntries(CHILD_ENV_KEYS.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])), ...extra })
+// Most spawns pass no `env` and so inherit process.env: cut that down to the same list, once,
+// before any of them. The canary stands for a caller's token and is checked below. Cleared and
+// refilled, not filtered by name, because Windows enumerates PATH as `Path`.
+process.env.VERIFY_CANARY_INHERITED = 'secret'
+const kept = childEnv()
+for (const k of Object.keys(process.env)) delete process.env[k]
+Object.assign(process.env, kept)
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 let fails = 0
 const ok = (m) => console.log(`  PASS  ${m}`)
@@ -71,6 +83,23 @@ const UNATTENDED = '**Unattended runs.** When a workflow or another agent dispat
   'decide from the request, the issue and the repository, record the decision and why in your report, and ' +
   'carry on. Those steps apply only when a user invoked you interactively.'
 const squash = (t) => t.replace(/\s+/g, ' ')
+
+// ---------------------------------------------------------------- child environment
+console.log('\n== child process environment ==')
+{
+  const sees = (name, options) => spawnSync(process.execPath, ['-e', `process.stdout.write(String(process.env.${name}))`], { encoding: 'utf8', ...options }).stdout
+  const inherited = sees('VERIFY_CANARY_INHERITED')
+  inherited === 'undefined'
+    ? ok('a child spawned without env cannot see a caller variable outside the allowlist')
+    : bad(`a child spawned without env sees a caller variable outside the allowlist (printed ${inherited})`)
+  // Set after the cut above, so only childEnv's own filter can keep it out.
+  process.env.VERIFY_CANARY_LATE = 'secret'
+  const explicit = sees('VERIFY_CANARY_LATE', { env: childEnv() })
+  explicit === 'undefined'
+    ? ok('a child spawned with childEnv() cannot see a variable outside the allowlist')
+    : bad(`a child spawned with childEnv() sees a variable outside the allowlist (printed ${explicit})`)
+  delete process.env.VERIFY_CANARY_LATE
+}
 
 // ---------------------------------------------------------------- plugin.json
 console.log('\n== .claude-plugin/plugin.json ==')
@@ -3215,7 +3244,7 @@ console.log('\n== cost-report --discover ==')
   const conf = join(tmp, `cr-discover-${process.pid}`)
   rmSync(conf, { recursive: true, force: true }); mkdirSync(join(conf, 'projects'), { recursive: true })
   symlinkSync(PROJ, join(conf, 'projects', slug))
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: conf }
+  const env = childEnv({ CLAUDE_CONFIG_DIR: conf })
   const cli = (e, ...a) => spawnSync(process.execPath, [SCRIPT, ...a], { encoding: 'utf8', cwd, env: e })
   const before = snap(PROJ)
   const o = cli(env, '--json', '--discover')
@@ -3239,10 +3268,10 @@ console.log('\n== cost-report --discover ==')
   // No runs: a plain message, never an empty table that reads as zero cost.
   const empty = join(tmp, `cr-discover-empty-${process.pid}`)
   rmSync(empty, { recursive: true, force: true }); mkdirSync(empty)
-  const n = cli({ ...process.env, CLAUDE_CONFIG_DIR: empty }, '--discover')
+  const n = cli(childEnv({ CLAUDE_CONFIG_DIR: empty }), '--discover')
   c(n.status === 0 && n.stdout === `no runs found under ${join(empty, 'projects', slug)}\n`,
     `a root with no runs prints "no runs found under <root>" and exits 0 (exit ${n.status}, got ${JSON.stringify(n.stdout)})`)
-  const home = { ...process.env, HOME: empty }
+  const home = childEnv({ HOME: empty })
   delete home.CLAUDE_CONFIG_DIR
   const h = cli(home, '--discover')
   c(h.status === 0 && h.stdout === `no runs found under ${join(empty, '.claude', 'projects', slug)}\n`,
@@ -3263,7 +3292,7 @@ console.log('\n== cost-report --discover ==')
   const uconf = join(tmp, `cr-discover-untimed-${process.pid}`)
   rmSync(uconf, { recursive: true, force: true }); mkdirSync(join(uconf, 'projects'), { recursive: true })
   symlinkSync(UNTIMED, join(uconf, 'projects', slug))
-  const uenv = { ...process.env, CLAUDE_CONFIG_DIR: uconf }
+  const uenv = childEnv({ CLAUDE_CONFIG_DIR: uconf })
   const uroot = join(uconf, 'projects', slug)
   const all = parse(cli(uenv, '--json', '--discover'))
   c(JSON.stringify((all?.runs || []).map((x) => x.id))
@@ -4033,7 +4062,7 @@ console.log('\n== bench/ and scripts/bench-*.mjs ==')
   } catch (e) { c(false, `bench-run.mjs import threw — ${e.message}`) }
   // `no.such.owner` cannot be a GitHub account (logins have no dots), and git may not prompt:
   // if a guard below ever broke, the run it let through would fail at its first push.
-  const cli = (...a) => spawnSync(process.execPath, [RUN, ...a], { encoding: 'utf8', cwd: ROOT, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
+  const cli = (...a) => spawnSync(process.execPath, [RUN, ...a], { encoding: 'utf8', cwd: ROOT, env: childEnv({ GIT_TERMINAL_PROMPT: '0' }) })
   const before = existsSync(join(ROOT, 'bench/results'))
   const dry = cli('--ref', '6567d82', '--ref', 'HEAD', '--repo', 'no.such.owner/scratch', '--dry-run')
   const lines = dry.stdout.split('\n').filter((l) => /^\s+claude -p /.test(l))
