@@ -2210,6 +2210,10 @@ for (const file of workflowFiles) {
     check(!fixOf(r) && !r.phases.includes('Fix') && pr0(r).blockingFindings === false && pr0(r).security.findings.length === 2
       && pr0(r).security.findings.every((f) => f.refuted && !f.blocking),
     'both refuted and the review clean: no Fix, blockingFindings false, and both findings still in security.findings', JSON.stringify({ phases: r.phases, b: pr0(r).blockingFindings }))
+    // A citation that ends a sentence is still one.
+    r = await run({ argv: '412 --security on', review: stub([B1], { verdicts: [v(1, 'refuted', 'The guard is at src/b.js:12.')] }) })
+    check(pr0(r).security.findings[0].refuted === true && pr0(r).security.findings[0].blocking === false,
+      'a refutation whose evidence ends with a full stop after the file:line still refutes', JSON.stringify(pr0(r).security.findings[0]))
     // A refutation with no cited line is not one.
     for (const [what, evidence] of [['empty evidence', ''], ['evidence with no file:line', 'the input is validated upstream'], ['a port, not a file', 'localhost:8080 is internal'],
       ['an address and port', '127.0.0.1:8080 is internal'], ['the host of a URL', 'it only calls http://api.internal:443'], ['the finding\'s own location echoed back', 'src/a.js:10 is fine'],
@@ -2420,8 +2424,12 @@ for (const file of workflowFiles) {
       r = await run({ argv: '412 --security on', review: stub(), facts: quiet })
       const cmd = (/```bash\n([\s\S]*?)\n```/.exec(fgOf(r)[0]?.prompt || '') || [])[1] || ''
       const out = spawnSync('bash', ['-c', `git() { if [ "$1" = fetch ]; then return 1; fi; echo STALE-FETCH-HEAD; }; ${cmd}`], { encoding: 'utf8' })
-      check(cmd && out.stdout === '' && !out.stdout.includes('=== COUNT'),
-        'the fix gate\'s commands are joined with &&: a failed fetch prints nothing after it, so no fact is read from a stale FETCH_HEAD', JSON.stringify({ cmd: cmd.slice(0, 120), out: out.stdout }))
+      check(cmd && out.stdout === '=== SIGNALS\ndiff-unread\n' && !out.stdout.includes('STALE'),
+        'the fix gate\'s commands are joined with &&: a failed fetch reads nothing from a stale FETCH_HEAD and prints only the diff-unread marker', JSON.stringify({ cmd: cmd.slice(0, 120), out: out.stdout }))
+      // The marker the failure prints makes the surface unknown, so the re-check runs: a misreported [] / 0 cannot skip it.
+      r = await run({ argv: '412 --security on', review: stub(), facts: { 'fix:412': { changedPaths: [], changedFiles: 0, diffSignals: ['diff-unread'] } } })
+      check(rcOf(r).length === 1 && /unknown/.test(pr0(r).security.recheck.why),
+        'a fix gate that reports 0 of 0 files with the diff-unread marker leaves the surface unknown, so the re-check runs', pr0(r).security.recheck?.why)
     }
     r = await run({ argv: '412 --security on', review: stub(), gate: null })
     check(rcOf(r).length === 1 && /unknown/.test(pr0(r).security.recheck.why) && r.logs.some((l) => /#412: the fix's security gate did not return/.test(l)),

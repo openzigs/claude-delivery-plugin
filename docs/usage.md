@@ -275,7 +275,8 @@ the fix, or the fix's own diff shows a security surface. The second is decided b
 classification as `--security auto`, on facts read by a haiku gate of its own on the fix's diff
 (phase *Security gate*, label `fixgate:<issue>`), never from the fix agent, whose prompt and
 `FIX_SCHEMA` are the ones with no flag; unknown means run. The gate's commands stop at the first
-failure, so a failed fetch never reads a stale `FETCH_HEAD`, and a fix whose own diff changed no
+failure, so a failed fetch never reads a stale `FETCH_HEAD`; it prints the `diff-unread` marker instead,
+which makes the surface unknown, and a fix whose own diff changed no
 files (0 of 0, no keyword) gets no re-check. The base is the commit the review read
 (`reviewedSha`), else the one the first security pass read (`headSha`); with neither, no re-check
 runs, the reason is logged and recorded, and the re-review verifies the security findings itself,

@@ -748,7 +748,8 @@ Follow-ups to the security pass, from its reviews:
   labels (`gh issue view <issue> --json labels`), so an implementer that leaves out a security label
   can no longer skip the pass. An `.svg` or `.mdx` file is no longer treated as documentation: its
   keywords count. After a fix, the fix gate's commands stop at the first failure (a failed fetch
-  never reads a stale `FETCH_HEAD`), and a fix whose own diff changed no files gets no re-check.
+  never reads a stale `FETCH_HEAD`, and prints the unread marker, so the
+  re-check runs), and a fix whose own diff changed no files gets no re-check.
 - **The challenge is stricter about evidence.** A refutation must cite a `file:line` other than the
   finding's own location, and a URL's host or an address and port is not a citation. The challenge
   reads files at the commit the attack pass read, not at a head that may have moved, and the agent
