@@ -15,9 +15,11 @@
 // --head when the base is absent, all zeros (a first push), not a commit the clone holds, or
 // --forced true. The clone must hold the history: CI unshallows it first (verify.yml).
 //
-// It also reads PR_TITLE, the pull request's title: a squash merge of several commits makes the
-// title a commit subject. CI runs again when the title is edited. Text typed into the merge form
-// itself is seen only by the push run, when it is already in history.
+// On a pull request it also reads the title, from the event file Actions writes (GITHUB_EVENT_PATH):
+// a squash merge of several commits makes the title a commit subject. The title is not passed
+// through env, which the runner prints in the log. CI runs again when the title is edited. Two
+// texts are seen only by the push run, when they are already in history: what is typed into the
+// merge form itself, and the branch name in a merge commit's default subject.
 //
 // The terms are NOT in this repository: a published list of banned words is the disclosure
 // the check exists to prevent. They come from PRIVATE_TERMS (a repository secret in CI; one
@@ -32,9 +34,9 @@
 // holds `zq`). No RegExp is built from a term. A list line with no ASCII letter or digit cannot be
 // matched at all: those lines are counted in the output, never shown.
 //
-// A hit prints the commit SHA (a title has none) and the FIELD, never the term or the matched text, and never a
-// trailer key outside a fixed list: the key is text from the commit too, and the Actions log
-// is public.
+// A hit prints the commit SHA (a title has none) and the FIELD, never the term or the matched
+// text, and never a trailer key outside a fixed list: the key is text from the commit too, and the
+// Actions log is public.
 //
 // With no list it SKIPS, saying so -- a fork's pull request cannot read the secret. CI sets
 // REQUIRE_PRIVATE_TERMS=true on a push and on a pull request from this repository, where a
@@ -42,7 +44,7 @@
 // parses to no terms fails either way: it checked nothing.
 //
 // Exit codes: 0 clean, or skipped while not required; 1 a hit, an empty list, a required list
-// absent, or a range git cannot read; 2 a bad argument.
+// absent, a range git cannot read, or a pull request whose title cannot be read; 2 a bad argument.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
@@ -121,6 +123,20 @@ function loadTerms() {
   return null
 }
 
+// The pull request's title, or '' when the event is not a pull request. Fails closed: a title that
+// should be there and cannot be read is not a clean one.
+function pullRequestTitle() {
+  const path = process.env.GITHUB_EVENT_PATH ?? ''
+  let event = null
+  if (path.length > 0) {
+    try { event = JSON.parse(readFileSync(path, 'utf8')) } catch { fail('the event file (GITHUB_EVENT_PATH) could not be read, so the pull request title was NOT checked.') }
+  }
+  const expected = Boolean(event?.pull_request) || process.env.GITHUB_EVENT_NAME === 'pull_request'
+  if (!expected) return ''
+  if (typeof event?.pull_request?.title !== 'string') fail('the event holds no pull request title, so the title was NOT checked.')
+  return event.pull_request.title
+}
+
 const loaded = loadTerms()
 if (loaded === null) {
   if (['1', 'true'].includes((process.env.REQUIRE_PRIVATE_TERMS ?? '').trim().toLowerCase())) {
@@ -177,7 +193,7 @@ for (const record of records) {
   fields.push(['commit message', parts.slice(6).join('\x1f')])
   for (const [field, text] of fields) if (containsTerm(text, terms)) hits.push({ sha, field })
 }
-const title = process.env.PR_TITLE ?? ''
+const title = pullRequestTitle()
 if (containsTerm(title, terms)) hits.push({ sha: '', field: 'pull request title' })
 
 if (hits.length > 0) {

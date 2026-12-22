@@ -44,7 +44,7 @@
 //      trailers or message carry an (invented) private term, naming only the SHA and the
 //      field, passes a clean one, falls back to 50 commits, and skips or fails with no list;
 //      it reads the pull request's title too; verify.yml hands its secret to that one step,
-//      which nothing disarms, and never runs on pull_request_target
+//      and its triggers and the keys of the file, the job and the step are the expected ones
 //
 // It exists because every one of those failures is silent at runtime.
 import { readFileSync, readdirSync, existsSync, statSync, rmSync, mkdirSync, mkdtempSync, symlinkSync, copyFileSync, cpSync, realpathSync, writeFileSync } from 'node:fs'
@@ -4218,7 +4218,7 @@ console.log('\n== scripts/check-commit-identity.mjs ==')
   const TERMS = '# invented terms\nacme-corp\n\nzq\n'
   const ZERO = '0'.repeat(40), UNKNOWN = '1234567890abcdef1234567890abcdef12345678'
   const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
-  for (const k of ['PRIVATE_TERMS', 'PRIVATE_TERMS_FILE', 'REQUIRE_PRIVATE_TERMS', 'PR_TITLE', 'GITHUB_ACTIONS']) delete gitEnv[k]
+  for (const k of ['PRIVATE_TERMS', 'PRIVATE_TERMS_FILE', 'REQUIRE_PRIVATE_TERMS', 'GITHUB_ACTIONS', 'GITHUB_EVENT_PATH', 'GITHUB_EVENT_NAME']) delete gitEnv[k]
   const dirs = []
   const repo = () => {
     const dir = mkdtempSync(join(tmpdir(), 'commit-identity-'))
@@ -4341,13 +4341,22 @@ console.log('\n== scripts/check-commit-identity.mjs ==')
     {
       const [d, b] = one('fix: x')
       const args = ['--base', b, '--head', 'HEAD']
-      let r = run(d, args, { PRIVATE_TERMS: TERMS, PR_TITLE: 'fix: the Acme Corp probe', GITHUB_ACTIONS: 'true' })
+      // As Actions does it: the event is a JSON file, named by GITHUB_EVENT_PATH.
+      const event = (body) => { const f = join(d, '.git', 'event.json'); writeFileSync(f, typeof body === 'string' ? body : JSON.stringify(body)); return { PRIVATE_TERMS: TERMS, GITHUB_EVENT_PATH: f } }
+      let r = run(d, args, { ...event({ pull_request: { title: 'fix: the Acme Corp probe' } }), GITHUB_ACTIONS: 'true' })
       c(hit(r, '  pull request title') && r.out.split('\n').includes('::error::private term in the pull request title'),
         'a term in the pull request title fails, naming the field and not the term')
-      r = run(d, args, { PRIVATE_TERMS: TERMS, PR_TITLE: 'fix: a clean title' })
+      r = run(d, args, event({ pull_request: { title: 'fix: a clean title' } }))
       c(counted(r, 1) && r.out.includes('base..head and the pull request title scanned'), 'a clean pull request title passes, and is said to be read')
-      r = run(d, args, { PRIVATE_TERMS: TERMS, PR_TITLE: '' })
+      r = run(d, args, { ...event({ before: b }), GITHUB_EVENT_NAME: 'push' })
       c(counted(r, 1) && !r.out.includes('title'), 'a push has no title, and none is claimed')
+      for (const [what, env] of [['whose event has no title', event({ pull_request: {} })], ['with no event file', { PRIVATE_TERMS: TERMS, GITHUB_EVENT_NAME: 'pull_request' }],
+        ['whose event file is missing', { PRIVATE_TERMS: TERMS, GITHUB_EVENT_PATH: join(d, 'absent.json') }]]) {
+        r = run(d, args, env)
+        c(r.status === 1 && /title was NOT checked/.test(r.out), `a pull request ${what} fails: its title was not checked`)
+      }
+      r = run(d, args, event('{ not json'))
+      c(r.status === 1 && /title was NOT checked/.test(r.out), 'an event file that is not JSON fails: the title was not checked')
     }
     {
       const [d, b] = one('feat: x', { GIT_AUTHOR_EMAIL: 'ada@acme-corp.example' })
@@ -4364,15 +4373,21 @@ console.log('\n== scripts/check-commit-identity.mjs ==')
   // step is cut out by indentation, so what is asserted of it cannot be met by another step.
   const ci = readFileSync(join(ROOT, '.github/workflows/verify.yml'), 'utf8').replace(/^\s*#.*\n/gm, '')
   const step = ci.match(/^      - name: Commit identity\n(?: {8,}\S.*\n|\n)*/m)?.[0] ?? ''
-  const disarmed = (indent) => new RegExp(`^ {${indent}}["']?(?:if|continue-on-error)["']?\\s*:`, 'm')
+  // The keys at one depth, as written. An allowlist: `if`, `continue-on-error`, `shell`, `defaults`,
+  // `paths-ignore` and whatever disarms a step next all fail, without being named here.
+  const keys = (text, indent) => [...text.matchAll(new RegExp(`^ {${indent}}(?:- )?([^\\s-][^:\\n]*?)\\s*:`, 'gm'))].map((m) => m[1]).join()
+  const triggers = ci.match(/^on:\n(?: .*\n|\n)*/m)?.[0].trimEnd()
+  const job = ci.slice(ci.indexOf('\njobs:\n'))
   c((ci.match(/\bsecrets\b/g) ?? []).length === 1 && step.includes('\n          PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}\n'),
     'verify.yml hands one secret, PRIVATE_TERMS, to the Commit identity step alone')
-  c(step !== '' && !disarmed(8).test(step) && !disarmed(4).test(ci), 'neither the step nor its job has an `if` or a `continue-on-error`')
-  c(!ci.includes('pull_request_target'), 'verify.yml does not run on pull_request_target')
+  c(keys(step, 6) === 'name' && keys(step, 8) === 'env,run', 'the Commit identity step has a name, an env and a run, and no key that could disarm it')
+  c(keys(job, 2) === 'verify-plugin' && keys(job, 4) === 'runs-on,timeout-minutes,steps' && keys(ci, 0) === 'name,on,permissions,jobs',
+    'verify.yml and its one job have only the expected keys: no `if`, `continue-on-error`, `defaults` or `env`')
+  c(triggers === 'on:\n  pull_request:\n    types: [opened, synchronize, reopened, edited]\n  push:\n    branches: [main]',
+    'verify.yml runs on every pull request, again when its title is edited, on a push to main, and on nothing else')
   c(step.includes("\n          REQUIRE_PRIVATE_TERMS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}\n"),
     'verify.yml requires the list on a push and on a pull request from this repository')
-  c(step.includes('\n          PR_TITLE: ${{ github.event.pull_request.title }}\n') && /^  pull_request:\n    types: \[opened, synchronize, reopened, edited\]\n/m.test(ci),
-    'verify.yml passes the pull request title, and runs again when it is edited')
+  c(!/pull_request\.(?:title|body)|head_ref|head\.ref\b/.test(ci), 'verify.yml puts no text of the pull request in env or a command: the runner would print it in the log')
   c(/\n        run: \|\n          git fetch --no-tags --quiet --filter=tree:0 --unshallow origin "\$RANGE_HEAD"\n          node scripts\/check-commit-identity\.mjs --base "\$RANGE_BASE" --head "\$RANGE_HEAD" --forced "\$RANGE_FORCED"\n$/.test(step)
     && ci.indexOf('check-commit-identity') < ci.indexOf('verify-plugin.mjs'),
     'verify.yml fetches the history, runs the check on the event\'s range and nothing else, and before verify-plugin.mjs')

@@ -25,7 +25,7 @@ Node, stdlib only: no `package.json`, no dependencies, nothing to install.
 ## Commands
 
 ```bash
-node scripts/verify-plugin.mjs                    # the gate; CI runs exactly this (Node 22)
+node scripts/verify-plugin.mjs                    # the gate; CI runs it (Node 22) after scripts/check-commit-identity.mjs
 claude plugin validate . --strict                 # manifest schema, warnings as errors
 claude --plugin-dir . plugin details delivery     # expect the skill and agent counts the README states
 node scripts/doctor.mjs --no-gh                   # the doctor checks, without GitHub queries
