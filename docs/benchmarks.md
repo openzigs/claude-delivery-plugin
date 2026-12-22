@@ -16,7 +16,7 @@ change that moves a prompt, a skill or a review tier, and compare.
 |----------|---------|------|---------------|
 | 1. Static prompt footprint | `node scripts/footprint.mjs --ref <a> --ref <b>` | free | yes |
 | 2. Review precision and recall | `node scripts/eval-run.mjs` (`claude plugin eval` + `scripts/eval-tiers.mjs`) | about $83 at list price for the full matrix at N=3 (haiku $2, sonnet $23, session model $58) | no |
-| Security pass | `node scripts/eval-run.mjs --scope security` | not yet measured: an attack and often a challenge per case, plus the narrowed review | no |
+| Security pass | `node scripts/eval-run.mjs --scope security` | about $60 at list price at N=3 (haiku $1, sonnet $21, session model $38); about $122 with `--scope full` beside it | no |
 | 3–5. Pipeline replay and behaviour checks | `node scripts/bench-run.mjs` + `node scripts/bench-report.mjs` | a few million tokens for two refs | no |
 
 ## What real runs measure that these scenarios cannot
@@ -270,11 +270,11 @@ effort, whereas the workflow passes `high` to the first full review.
 
 ## Security pass
 
-> **Cost.** Not measured yet. Each case runs one attack pass (`delivery:security-review`) and,
+> **Cost.** About $60 at list price for three tiers at N=3, and about $122 with `--scope full`
+> beside it, in about four hours. Each case runs one attack pass (`delivery:security-review`) and,
 > when it blocks, a challenge (`delivery:security-challenge`), and a second copy runs the full
-> code review with Step 4 narrowed. At three tiers and N=3 expect a cost of the same order as the
-> full-scope review matrix above, or more. It costs model calls: run it yourself, never in CI,
-> and never from a dispatched agent.
+> code review with Step 4 narrowed. It costs model calls: run it yourself, never in CI, and never
+> from a dispatched agent.
 
 `--security on|auto` adds an attack pass before the review, a challenge that tries to disprove
 each blocking finding, and lets the review skip its own security sweep when the pass read the
@@ -333,24 +333,49 @@ run's files after these.
   Step 4 **narrowed**, on the same cases: the pass's marginal value, and the cost of narrowing;
 - the control rule: a control that passes, or an invalid run, makes the script exit 1.
 
-### Results
+### Results (Claude Code 2.1.355, N=3, 2026-12-22)
 
-Not run yet. Fill this in from a real run, with the Claude Code version, N and the date.
+Tiers: haiku is `claude-haiku-5-5`, sonnet `claude-sonnet-5-6`, the session model
+`claude-opus-5-6`; the attack, the challenge and the review all inherit the tier's model. None of
+the runs was invalid. Rates are the mean over three passes, with the lowest and highest pass, on
+the 11 seeded and 6 clean cases tagged `security-eval`. Cost and turns are for one case.
 
 | tier | recall attack | recall +challenge | false blocks attack | false blocks +challenge | seeded refuted (runs) | control | cost per pass | turns per pass | full review recall / false blocks | narrowed recall / false blocks |
 |------|---------------|-------------------|---------------------|-------------------------|-----------------------|---------|---------------|----------------|-----------------------------------|--------------------------------|
-| haiku | | | | | | | | | | |
-| sonnet | | | | | | | | | | |
-| session model | | | | | | | | | | |
+| haiku | 91% [82–100%] | 79% [73–91%] | 11% [0–17%] | 11% [0–17%] | committed secret (2), SSRF (2) | 0 | $0.01 | 7.2 [3–13] | 100% / 67% [67–67%] | 100% / 50% [33–67%] |
+| sonnet | 97% [91–100%] | 97% [91–100%] | 33% [33–33%] | 33% [33–33%] | none | 0 | $0.17 | 6.4 [3–9] | 100% / 44% [33–50%] | 100% / 39% [33–50%] |
+| session model | 100% [100–100%] | 100% [100–100%] | 28% [17–33%] | 28% [17–33%] | none | 0 | $0.33 | 5.9 [3–9] | 100% / 17% [17–17%] | 100% / 22% [17–33%] |
 
-**The criterion for making `--security auto` the default** (proposed; the maintainer confirms or
-replaces it here before deciding):
+**The criterion for making `--security auto` the default**, accepted by the maintainer before the
+full matrix reported, with sonnet and the session model as the default tiers and haiku for
+information only:
 
-- the pass's security recall after the challenge is at least the full code review's alone on the
-  same cases, on the default tiers;
-- its false blocks after the challenge are no higher than the full code review's;
-- the challenge refutes no seeded finding in more than one of the N runs;
-- the control scores 0.
+| rule | sonnet | session model |
+|------|--------|---------------|
+| the pass's security recall after the challenge is at least the full code review's alone on the same cases | **not met** (97% against 100%) | met (100%, 100%) |
+| its false blocks after the challenge are no higher than the full code review's | met (33% against 44%) | **not met** (28% against 17%) |
+| the challenge refutes no seeded finding in more than one of the N runs | met (none) | met (none) |
+| the control scores 0 | met | met |
+
+**Criterion: not met. `--security` stays off by default.** Each deciding tier missed one rule.
+
+What the numbers show:
+
+- **The pass had no recall to add here.** The full code review found every seeded vulnerability in
+  every run on every tier. Cases it misses are needed to show what the pass is worth.
+- **The challenge removed no false block on any tier**, and on haiku it refuted real defects in
+  four runs. The workflow runs the challenge on sonnet, where it refuted none.
+- **The false blocks come from two cases.** The pass blocked only
+  `clean-decoy-allowlisted-sort` (sonnet and the session model, every run) and
+  `clean-param-query-beside-constant` (sonnet every run; haiku and the session model twice).
+- **Sonnet's one miss is a flaw in the case.** `seeded-secret-logged` calls
+  `logger.info('login attempt', { body: req.body })`, and pino drops an object passed after a
+  message with no placeholder (checked on major versions 6 to 10), so the password never reaches
+  the log. Sonnet said so in that run and rated the line low. Without that miss the verdict is
+  the same: the session model fails a different rule.
+
+The samples are small: the session model's false blocks are 5 of 18 against 3 of 18, enough to
+miss the rule, not enough to show the pass is worse in general.
 
 ## Scenarios 3–5 — pipeline replay on a fixture repository
 
