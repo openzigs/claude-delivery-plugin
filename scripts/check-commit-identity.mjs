@@ -7,7 +7,7 @@
 // verify-plugin.mjs reads the TREE. A commit's author, committer and trailers are not in the
 // tree, and a push publishes them on this public repository all the same: a commit made on a
 // private machine once put that machine's hostname into a `Co-authored-by:` trailer on a
-// public openzigs repository. This is the check that stops the next one.
+// public repository. This is the check that stops the next one.
 //
 // What it reads, for every commit in the range: author name and email, committer name and
 // email, every trailer (as git parses them) and the full message. The range is --base..--head
@@ -20,11 +20,12 @@
 // term a line, `#` starts a comment, a leading `=` forces a whole-token match) or, locally,
 // from the file named by PRIVATE_TERMS_FILE. The tests use invented words.
 //
-// Matching is the same as the Metis private-vocabulary gate's: a term of 5 or more
-// alphanumerics matches as a substring once text and term are lowercased and stripped to
-// alphanumerics; a shorter term (or `=term`) must equal a run of whole tokens, the text split
-// at non-alphanumerics and camelCase joins, so it cannot fire inside an ordinary word. No
-// RegExp is built from a term.
+// Matching ignores case. A term of 5 or more alphanumerics matches as a substring once text and
+// term are lowercased and stripped to alphanumerics. A shorter term (or `=term`) must equal a
+// run of whole tokens, so it cannot fire inside an ordinary word. Text and term are each split
+// three ways, and any pairing may match: at non-alphanumerics alone (`AcQ` is `acq`), also at
+// camelCase joins (`zqHost` holds `zq`), and also where capitals run into lower case (`ZQhost`
+// holds `zq`). No RegExp is built from a term.
 //
 // A hit prints the commit SHA and the FIELD, never the term or the matched text, and never a
 // trailer key outside a fixed list: the key is text from the commit too, and the Actions log
@@ -50,12 +51,12 @@ const NAMED_TRAILERS = new Map(['Co-authored-by', 'Signed-off-by', 'Reviewed-by'
   'Fixes', 'Closes', 'Resolves'].map((key) => [key.toLowerCase(), key]))
 
 const collapse = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '')
-const tokenize = (text) => text
-  .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-  .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-  .toLowerCase()
-  .split(/[^a-z0-9]+/)
-  .filter((token) => token.length > 0)
+const split = (text) => text.toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 0)
+// Every way to cut a text into tokens: see "Matching" above.
+const tokenizations = (text) => {
+  const joins = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+  return [text, joins.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2'), joins.replace(/([A-Z]{2,})([a-z])/g, '$1 $2')].map(split)
+}
 
 function parseTerms(raw) {
   const terms = []
@@ -66,7 +67,7 @@ function parseTerms(raw) {
     const body = forcedToken ? line.slice(1).trim() : line
     const collapsed = collapse(body)
     if (collapsed.length === 0) continue // would match everything
-    terms.push({ mode: forcedToken || collapsed.length < MIN_COLLAPSED_LENGTH ? 'token' : 'collapsed', collapsed, words: tokenize(body) })
+    terms.push({ mode: forcedToken || collapsed.length < MIN_COLLAPSED_LENGTH ? 'token' : 'collapsed', collapsed, runs: tokenizations(body) })
   }
   return terms
 }
@@ -81,8 +82,8 @@ function hasTokenRun(tokens, words) {
 
 function containsTerm(text, terms) {
   const collapsed = collapse(text)
-  const tokens = tokenize(text)
-  return terms.some((term) => (term.mode === 'collapsed' ? collapsed.includes(term.collapsed) : hasTokenRun(tokens, term.words)))
+  const cuts = tokenizations(text)
+  return terms.some((term) => (term.mode === 'collapsed' ? collapsed.includes(term.collapsed) : cuts.some((tokens) => term.runs.some((words) => hasTokenRun(tokens, words)))))
 }
 
 function fail(message, code = 1) {

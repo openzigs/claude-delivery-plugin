@@ -4239,6 +4239,15 @@ console.log('\n== scripts/check-commit-identity.mjs ==')
       c(hit(run(d, ['--base', b, '--head', 'HEAD']), `${sha(d)}  committer email`), 'a long term matches inside a fused hostname')
       ;[d, b] = one('fix: the zqHost probe')
       c(hit(run(d, ['--base', b, '--head', 'HEAD']), `${sha(d)}  commit message`), 'a short term matches a camelCase token')
+      for (const [term, text] of [['=AcmeCo', 'acmeco'], ['=acmeco', 'AcmeCo'], ['=AcmeCo', 'acme-co'], ['ZqX', 'zqx'], ['zqx', 'ZqX'], ['zq', 'ZQhost'], ['ZQ', 'buildZQhost']]) {
+        ;[d, b] = one(`fix: the ${text} probe`)
+        const r = run(d, ['--base', b, '--head', 'HEAD'], { PRIVATE_TERMS: term })
+        c(r.status === 1 && r.out.includes(`${sha(d)}  commit message`) && !r.out.includes(text), `the token term ${term} matches ${text}, whatever the case`)
+      }
+      for (const [term, text] of [['=acmeco', 'acmecorp'], ['zqx', 'zqxs'], ['zq', 'ZQXHOST'], ['zq', 'pizqa']]) {
+        ;[d, b] = one(`fix: the ${text} probe`)
+        c(counted(run(d, ['--base', b, '--head', 'HEAD'], { PRIVATE_TERMS: term }), 1), `the token term ${term} does not match ${text}`)
+      }
       ;[d, b] = one('fix: build-zq-01', { GIT_AUTHOR_EMAIL: 'ada@zq.example' })
       c(hit(run(d, ['--base', b, '--head', 'HEAD']), `${sha(d)}  author email`), 'a short term matches a whole token in an email')
       ;[d, b] = one('fix: the pizqa bazq and zqx words', { GIT_AUTHOR_NAME: 'Lizqa Ride' })
