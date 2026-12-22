@@ -2,7 +2,7 @@ export const meta = {
   name: 'orchestrate',
   description: 'Run GitHub issues through implement -> review -> fix -> re-review, one PR each',
   whenToUse:
-    'Type /delivery:orchestrate <issue number> to take an issue end to end without naming agents; /delivery:orchestrate 412 413 415 to have one implementer work related issues in turn (one PR each, each reviewed); /delivery:orchestrate 412 413 ; 500 501 to run independent batches concurrently in separate git worktrees. Optional size hint: --points N or --small; --small-model sonnet|inherit|haiku picks the model of the small tier (default sonnet); --small-effort medium|high picks the effort of the small-tier implementer only (default high; medium is unmeasured, for a replay to compare). /delivery:orchestrate --pr 88 89 takes pull requests that already exist through review, fix and re-review with no implement phase. /delivery:orchestrate --epic 47 reads the epic\'s open sub-issues and their dependencies and builds the batches itself. Opt-in and unmeasured: --triage reads each issue\'s story points on haiku first so the size routing applies without a hint; --per-issue gives every issue in a batch its own implementer instead of one shared context; --e2e has delivery:e2e-test add Playwright specs to a UI-labelled PR before its review; --security on|off|auto (default off) gives every PR one attack pass from delivery:security-review before its review, whose findings join the review\'s in the fix loop; auto runs it only where the PR\'s labels, changed paths or added or removed lines show a security surface, or where that is unknown; a blocking security finding is then challenged by delivery:security-challenge, and one it refutes on a cited file:line stops blocking but stays in the result. After a fix that took a blocking security finding, or whose own diff shows a security surface, a security re-check reads the fix\'s diff alone. Experimental --batch-review reviews a batch of PRs in one review instead of one per PR (cheaper, less independent; ignored for a batch with a risk label). Unlike dispatching an implementer by hand, the review phase cannot be skipped: it is a step in this script rather than something a model has to remember. Works in any repository — the constraints come from the project\'s own CLAUDE.md, not from this file. Stops before merging.',
+    'Type /delivery:orchestrate <issue number> to take an issue end to end without naming agents; /delivery:orchestrate 412 413 415 to have one implementer work related issues in turn (one PR each, each reviewed); /delivery:orchestrate 412 413 ; 500 501 to run independent batches concurrently in separate git worktrees. Optional size hint: --points N or --small; --small-model sonnet|inherit|haiku picks the model of the small tier (default sonnet); --small-effort medium|high picks the effort of the small-tier implementer only (default high; medium is unmeasured, for a replay to compare). /delivery:orchestrate --pr 88 89 takes pull requests that already exist through review, fix and re-review with no implement phase. /delivery:orchestrate --epic 47 reads the epic\'s open sub-issues and their dependencies and builds the batches itself. Opt-in and unmeasured: --triage reads each issue\'s story points on haiku first so the size routing applies without a hint; --per-issue gives every issue in a batch its own implementer instead of one shared context; --e2e has delivery:e2e-test add Playwright specs to a UI-labelled PR before its review. Opt-in and measured: --security on|off|auto (default off) gives every PR one attack pass from delivery:security-review before its review, whose findings join the review\'s in the fix loop; auto runs it only where the PR\'s labels, changed paths or added or removed lines show a security surface, or where that is unknown; a blocking security finding is then challenged by delivery:security-challenge, and one it refutes on a cited file:line stops blocking but stays in the result. On sonnet and the session model the pass tied with the full code review (100% recall, no false blocks) at roughly double the review cost: see "Security pass" in the plugin\'s docs/benchmarks.md. After a fix that took a blocking security finding, or whose own diff shows a security surface, a security re-check reads the fix\'s diff alone. Experimental --batch-review reviews a batch of PRs in one review instead of one per PR (cheaper, less independent; ignored for a batch with a risk label). Unlike dispatching an implementer by hand, the review phase cannot be skipped: it is a step in this script rather than something a model has to remember. Works in any repository — the constraints come from the project\'s own CLAUDE.md, not from this file. Stops before merging.',
   phases: [
     { title: 'Triage', detail: 'only with --triage or --epic: delivery:triage reads points, labels and dependencies; with --pr and --security auto, it reads every PR\'s security gate facts in one dispatch' },
     { title: 'Implement', detail: 'delivery:code-issue takes each issue in the batch to a green PR' },
@@ -667,9 +667,13 @@ if (smallEffortFlag) log(`Small-tier implementers run at ${SMALL_EFFORT} effort 
 // criterion is in docs/benchmarks.md.
 const BATCH_REVIEW = /(?:^|\s)--batch-review(?=\s|$)/.test(raw)
 if (BATCH_REVIEW) log('Cheap mode (--batch-review, EXPERIMENTAL): a batch of PRs with no risk label is reviewed once, not once per PR.')
-// --security on|off|auto (whole run, default off, UNMEASURED): with `on`, every PR gets one attack
+// --security on|off|auto (whole run, default off): with `on`, every PR gets one attack
 // pass from delivery:security-review before its review; with `auto`, only a PR with a security
-// surface does (routeSecurity). A missing or unknown value stops the
+// surface does (routeSecurity). Measured on seeded cases ("Security pass" in docs/benchmarks.md): on
+// sonnet and the session model the pass tied with the full code review (100% recall, no false
+// blocks) at roughly double the review cost, so it stays opt-in. Not measured: the re-check, the
+// challenge's value (it had no false block to remove) and auto's lists on real PRs.
+// A missing or unknown value stops the
 // run, as --small-model does: a silent off would leave PRs unattacked that the caller meant to be.
 // Every --security is checked, not only the first: a repeat must name the same mode.
 const SECURITY_MODES = ['on', 'off', 'auto']
@@ -687,11 +691,12 @@ if (new Set(securityValues).size > 1) {
 }
 const SECURITY = securityValues[0] ?? 'off'
 const SECURITY_GIVEN = securityValues.length > 0
+const SECURITY_FOUND = 'In the eval the pass tied with the full code review at roughly double the review cost ("Security pass" in the plugin\'s docs/benchmarks.md)'
 if (SECURITY_GIVEN) {
   log(SECURITY === 'on'
-    ? 'Security review on (--security on, unmeasured): every PR gets one attack pass from delivery:security-review before its review.'
+    ? `Security review on (--security on): every PR gets one attack pass from delivery:security-review before its review. ${SECURITY_FOUND}.`
     : SECURITY === 'auto'
-      ? 'Security review auto (--security auto, unmeasured): a read-only gate on haiku reads each PR\'s labels, paths and added or removed lines, and the PR gets the attack pass when they show a security surface, or when that is unknown.'
+      ? `Security review auto (--security auto): a read-only gate on haiku reads each PR's labels, paths and added or removed lines, and the PR gets the attack pass when they show a security surface, or when that is unknown. ${SECURITY_FOUND}; the gate's keyword and path lists are unmeasured on real PRs.`
       : 'Security review off (--security off).')
 }
 // Whole-run switches added with the 630-run cost pass. Each is off by default, so a run without
@@ -1175,21 +1180,44 @@ const CHALLENGE_SCHEMA = {
 // (src/a.js:10, src/a.js:10-14). It must start a word, so the host of a URL
 // (http://api.internal:443) and an address and port (127.0.0.1:8080) are not files. A bare host and
 // port shaped like a file name (api.internal:443) still reads as one, and any other bare name with
-// no extension (LICENSE:3) does not: no pattern can tell it from a host or a label.
-const CITES_FILE_LINE = /(?<![\w@./:-])((?:[\w@.-]+\/)*[\w@-][\w@.-]*\.[A-Za-z][\w-]*|(?:[\w@.-]+\/)+[\w@.-]+|[A-Z][a-z]+file):(\d+)(?!\d|\.\d)(?:[-–](\d+))?/g
-const OWN_FILE_LINE = /^\s*([^\s:]+):(\d+)(?:[-–](\d+))?/
-// From a match of either pattern: the path without a leading ./, and the first and last line.
-const fileLines = ([, path, a, b = a]) => ({ path: path.replace(/^\.\//, ''), from: Math.min(a, b), to: Math.max(a, b) })
+// no extension (LICENSE:3) does not: no pattern can tell it from a host or a label. Of a name with
+// a space or a non-ASCII letter only the tail is read (`file.js` of `my file.js`): samePlace allows for it.
+const CITES_FILE_LINE = /(?<![\w@.+$/:-])((?:[\w@.+$-]+\/)*[\w@+$-][\w@.+$-]*\.[A-Za-z][\w+$-]*|(?:[\w@.+$-]+\/)+[\w@.+$-]+|[A-Z][a-z]+file):(\d+)(?!\d|\.\d)(?:[-–](\d+))?/g
+const place = (path, a, b = a) => ({ path: path.replace(/^\.\//, ''), from: Math.min(a, b), to: Math.max(a, b) })
+// The finding's own location, as every place it names. It is written by a model, so backticks, an L
+// before the line, a column, a list of lines or files, and words after the line are all read. If any
+// part has no line that can be read, every file in it counts as a whole: that errs towards blocking,
+// and a guard in the same file then cannot refute the finding. A location that names no file
+// ("general") matches no cited one, so any citation is of another place. Each path is every run of path characters
+// in the part, so a name with a space yields the same tail CITES_FILE_LINE reads.
+const OWN_PART = /^(?:([^:#]+)[:#])?L?(\d+)(?:\s*[-–]\s*L?(\d+))?(?::\d+)?(?:\s[^\d./]*)?$/
+const pathRuns = (text) => text.match(/[\w@.+$/-]*[\w@+$-]/g) ?? []
+const ownPlaces = (location) => {
+  const text = String(location ?? '').replace(/`/g, '')
+  const places = []
+  let paths = []
+  for (const part of text.split(/[,;→]|->|\s(?:and|&)\s/)) {
+    const m = OWN_PART.exec(part.trim())
+    if (m?.[1]) paths = pathRuns(m[1])
+    if (!m || !paths.length) return pathRuns(text).map((p) => place(p, 0, Infinity))
+    places.push(...paths.map((p) => place(p, Number(m[2]), Number(m[3] ?? m[2]))))
+  }
+  return places
+}
 // One path may be written shorter or longer than the other (a.js, src/a.js, app/src/a.js), and lines
-// that touch are the same place. Two files that share a suffix read as one: that errs towards blocking.
-const samePlace = (x, y) =>
-  (x.path === y.path || x.path.endsWith(`/${y.path}`) || y.path.endsWith(`/${x.path}`)) && x.from <= y.to && y.from <= x.to
+// that touch are the same place. The shorter must start where a name can: after a slash or a
+// character the citation pattern may have stopped at (a space, an accented letter, + or $), so
+// a.js is not data.js. Two files that share a suffix read as one: that errs towards blocking.
+const isTail = (long, short) => long.endsWith(short) && !/[\w@.-]$/.test(long.slice(0, long.length - short.length))
+const samePlace = (x, y) => (isTail(x.path, y.path) || isTail(y.path, x.path)) && x.from <= y.to && y.from <= x.to
 // Evidence refutes only by citing a file:line other than the finding's own location: an echo of the
 // location says where the claim is, not what makes it false.
 const citesOther = (evidence, location) => {
-  const m = OWN_FILE_LINE.exec(String(location ?? ''))
-  const own = m && fileLines(m)
-  return [...evidence.matchAll(CITES_FILE_LINE)].some((c) => !own || !samePlace(fileLines(c), own))
+  const own = ownPlaces(location)
+  return [...evidence.matchAll(CITES_FILE_LINE)].some(([, path, a, b]) => {
+    const cited = place(path, Number(a), Number(b ?? a))
+    return !own.some((o) => samePlace(cited, o))
+  })
 }
 // `sha`, when the attack pass reported one, pins the files read to the commit the findings were made
 // on: FETCH_HEAD moves when the branch does.

@@ -307,6 +307,8 @@ function securityAgentProblems(stem, src) {
     const refuted = /^\| `refuted` \|([^\n]*)$/m.exec(body)
     if (!refuted || !/Only with `evidence` citing the `file:line`/.test(refuted[1]) || !/No cited line, no refutation/.test(refuted[1])) out.push('allows refuted without cited evidence')
     if (!/No cited line, no refutation\. The finding's own `location` cited back is not evidence/.test(refuted?.[1] || '')) out.push('accepts the finding\'s own location as evidence')
+    // The workflow compares a location with no readable line as its whole file: the agent must know.
+    if (!/When it gives no line number, the whole file is its own location: cite another file/.test(refuted?.[1] || '')) out.push('does not say that a location with no line is the whole file')
     const reads = READS_REVIEWS_RE.exec(body)
     if (reads) out.push(`names the PR's reviews or comments as a source ("${reads[0]}")`)
     // The independence rule itself must be there, not only the absence of a contrary line.
@@ -2178,10 +2180,34 @@ for (const file of workflowFiles) {
     'meta lists the Security review phase before Review, only with --security on, and whenToUse documents the flag')
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf8'), usage = readFileSync(join(ROOT, 'docs/usage.md'), 'utf8')
     const sends = sectionOf(readme, '## What it runs, reads and sends'), result = sectionOf(readme, '## What a result contains')
-    check(/--security on/.test(readme) && /--security[^\n]*(opt-in|default off)[\s\S]{0,400}unmeasured|unmeasured[\s\S]{0,400}--security/i.test(readme)
+    check(/--security on/.test(readme) && /--security on[^\n]*opt-in \(default off\)/.test(readme)
       && /delivery:security-review/.test(sends) && /writes nothing/.test(sends) && /securityCompleted/.test(result) && /`security`/.test(result)
-      && /--security on/.test(usage) && /Security review/.test(usage) && /securityCompleted/.test(usage) && /unmeasured/i.test(sectionOf(usage, '### `/delivery:orchestrate` — issues to reviewed PRs')),
-    'README (flags, result, what it runs and sends) and docs/usage.md document --security as opt-in and unmeasured')
+      && /--security on/.test(usage) && /Security review/.test(usage) && /securityCompleted/.test(usage) && /--security on\|off\|auto[^\n]*default off/.test(usage),
+    'README (flags, result, what it runs and sends) and docs/usage.md document --security as opt-in and off by default')
+    // The pass was measured (docs/benchmarks.md, "Security pass"): say what was found, and keep
+    // "unmeasured" for what was not. Release notes stay as written, so only the text above them is read.
+    const live = readme.split(/^## Releases$/m)[0]
+    const STALE = /--security (?:on|auto)[^\n]{0,160}unmeasured|unmeasured, like `on`|also unmeasured|no eval\s+has\s+yet\s+shown|saving is unmeasured|all unmeasured or situational/i
+    for (const [name, t, link] of [['README.md', live, 'docs/benchmarks.md#security-pass'], ['docs/usage.md', usage, 'benchmarks.md#security-pass']]) {
+      const stale = STALE.exec(t)
+      check(!stale && t.includes(`](${link})`) && /tied\s+with\s+the\s+full\s+code\s+review/.test(t) && /100%\s+recall,\s+no\s+false\s+blocks/.test(t) && /roughly\s+double\s+the\s+review\s+cost/.test(t),
+        `${name} says what the security eval found, links to it, and no longer calls the pass unmeasured`, stale?.[0])
+      check(/keyword\s+and\s+path\s+lists\s+are\s+unmeasured\s+on\s+real\s+PRs/.test(t) && /The\s+re-check\s+is\s+unmeasured/.test(t) && /challenge's\s+value\s+is\s+unmeasured/.test(t)
+        && ['--triage', '--per-issue', '--small-effort'].every((f) => t.includes(f)) && /unmeasured/i.test(t),
+      `${name} still calls the auto gate's lists, the re-check and the challenge's value unmeasured`)
+    }
+    const staleSrc = /--security[^\n]{0,60}unmeasured|unmeasured[^.\n]{0,40}--security/i.exec(src)
+    const unmeasuredFlags = (/Opt-in and unmeasured:([\s\S]*?)\. Opt-in and measured:/.exec(meta.whenToUse) || [])[1] || ''
+    check(!staleSrc && ['--triage', '--per-issue', '--e2e'].every((f) => unmeasuredFlags.includes(f)) && !unmeasuredFlags.includes('--security')
+      && /Opt-in and measured: --security on\|off\|auto \(default off\)/.test(meta.whenToUse) && /tied with the full code review/.test(meta.whenToUse) && /docs\/benchmarks\.md/.test(meta.whenToUse),
+    'whenToUse lists --security as measured, with what was found, and only the other flags as unmeasured; no comment or log line calls it unmeasured', staleSrc?.[0] || unmeasuredFlags)
+    for (const mode of ['on', 'auto']) {
+      r = await run({ argv: `412 --security ${mode}`, review: withSec(secAnswer([])) })
+      const line = r.logs.find((l) => l.startsWith(`Security review ${mode} `)) || ''
+      check(/tied with the full code review/.test(line) && /roughly double the review cost/.test(line) && /docs\/benchmarks\.md/.test(line) && !/pass is unmeasured/.test(line)
+        && (mode === 'on' || /lists are unmeasured on real PRs/.test(line)),
+      `the --security ${mode} log line says what the eval found and where${mode === 'auto' ? ', and that the gate\'s lists are unmeasured' : ''}`, line)
+    }
   }
 
   // --- The challenge: delivery:security-challenge tries to disprove each blocking security finding,
@@ -2267,14 +2293,32 @@ for (const file of workflowFiles) {
     // The own location is compared by path suffix and by line range, not as a string: these all cite it back.
     for (const [location, evidence] of [['src/a.js:10', 'a.js:10 is fine'], ['a.js:10', 'src/a.js:10 is fine'], ['./src/a.js:10', 'app/src/a.js:10 is fine'], ['src/a.js:10-20', 'src/a.js:15 is fine'],
       ['src/a.js:10–20', 'src/a.js:20 is fine'], ['src/a.js:120-30', 'src/a.js:120 is fine'], ['src/a.js:10-20', 'a.js:12-14 is fine'], ['src/a.js:10', 'src/a.js:8-12 is fine'], ['src/a.js:10', 'src/a.js:10-12 is fine'],
-      ['Dockerfile:3', 'Dockerfile:3 is fine'], ['docker/Dockerfile:3', 'Dockerfile:3 is fine']]) {
+      ['Dockerfile:3', 'Dockerfile:3 is fine'], ['docker/Dockerfile:3', 'Dockerfile:3 is fine'],
+      // A name with a character the citation pattern does not read: only its tail is read, and that is still this file.
+      ['src/routes/+page.svelte:10', 'src/routes/+page.svelte:10 is fine'], ['app/routes/posts.$id.tsx:10', 'app/routes/posts.$id.tsx:10 is fine'], ['src/routes/+page.svelte:10', 'page.svelte:10 is fine'],
+      ['src/a.js:10', 'the added line +src/a.js:10 is fine'], ['src/naïve.js:10', 'src/naïve.js:10 is fine'], ['src/naïve.js:10', 'app/src/naïve.js:10 is fine'], ['src/my file.js:10', 'src/my file.js:10 is fine'],
+      ['my dir/src/a.js:10', 'my dir/src/a.js:10 is fine'], ['src/a,b.js:10', 'src/a,b.js:10 is fine'], ['app/[id]/page.tsx:10', 'page.tsx:10 is fine'], ['src/a.js:10', '参照src/a.js:10'],
+      // A location written another way: a list, backticks, an L before the line, text after it.
+      ['src/a.js:10, 20', 'src/a.js:20 is fine'], ['src/a.js:10,20-30', 'src/a.js:25 is fine'], ['src/a.js:10 and 20', 'src/a.js:20 is fine'], ['src/a.js:10; src/b.js:20', 'src/b.js:20 is fine'],
+      ['`src/a.js:10`', 'src/a.js:10 is fine'], ['`src/a.js`:10', 'src/a.js:10 is fine'], ['src/a.js:L10', 'src/a.js:10 is fine'], ['src/a.js#L10-L20', 'src/a.js:15 is fine'],
+      ['src/a.js:10:5', 'src/a.js:10 is fine'], ['src/a.js:10 (login handler)', 'src/a.js:10 is fine'], ['handler in src/a.js:10', 'app/src/a.js:10 is fine'],
+      // No line that can be read: the whole file is the finding's own location.
+      ['src/a.js', 'src/a.js:4 is fine'], ['`src/a.js`', 'a.js:4 is fine'], ['src/a.js (login handler)', 'src/a.js:4 is fine'], ['Dockerfile', 'Dockerfile:3 is fine'], ['src/a.js, lines 10 to 20', 'src/a.js:15 is fine'],
+      ['src/a.js:10, around 20', 'src/a.js:20 is fine'], ['src/a.js:10 src/b.js:20', 'src/a.js:10 is fine'], ['src/a.js:10 src/b.js', 'src/b.js:4 is fine'], ['src/a.js -> src/b.js:20', 'src/a.js:4 is fine']]) {
       r = await run({ argv: '412 --security on', review: stub([{ ...B1, location }], { verdicts: [v(1, 'refuted', evidence)] }) })
       check(pr0(r).security.findings[0].blocking === true && !pr0(r).security.findings[0].refuted && fixOf(r)?.prompt.includes('CH-ONE'),
         `a finding at ${location} is not refuted by "${evidence}": that cites its own location`, `${location} / "${evidence}": ` + JSON.stringify(pr0(r).security.findings[0]))
     }
     // Another line or another file is still a citation, and so is a root file named like Dockerfile.
     for (const [location, evidence] of [['src/a.js:10-20', 'src/a.js:9 escapes q'], ['src/a.js:10-20', 'src/a.js:21 escapes q'], ['src/a.js:10', 'src/a.js:4-8 escapes q'], ['a.js:10', 'src/data.js:10 escapes q'], ['src/data.js:10', 'a.js:10 escapes q'],
-      ['src/a.js:10', 'lib/a.js:10 escapes q'], ['src/a.js:10', 'src/a.js:10 calls src/db.js:22, which binds q'], ['src/a.js:10', 'Dockerfile:3 drops root'], ['Dockerfile:3', 'Makefile:12 never builds it']]) {
+      ['src/a.js:10', 'lib/a.js:10 escapes q'], ['src/a.js:10', 'src/a.js:10 calls src/db.js:22, which binds q'], ['src/a.js:10', 'Dockerfile:3 drops root'], ['Dockerfile:3', 'Makefile:12 never builds it'],
+      ['src/routes/+page.svelte:10', 'src/routes/+page.server.ts:4 checks the session'], ['src/routes/+page.svelte:10', 'src/routes/+page.svelte:4 escapes q'], ['app/routes/posts.$id.tsx:10', 'app/routes/posts.$id.tsx:4 escapes q'],
+      ['src/my file.js:10', 'src/my file.js:4 escapes q'], ['src/naïve.js:10', 'src/naïve.js:4 escapes q'], ['app/[id]/page.tsx:10', 'src/page.tsx:10 escapes q'],
+      ['src/a.js:10, 20', 'src/a.js:15 escapes q'], ['src/a.js:10; src/b.js:20', 'src/b.js:10 escapes q'], ['`src/a.js:10`', 'src/a.js:4 escapes q'], ['src/a.js:L10', 'src/a.js:4 escapes q'],
+      ['src/a.js#L10-L20', 'src/a.js:4 escapes q'], ['src/a.js:10:5', 'src/a.js:4 escapes q'], ['app/routes/files.$.tsx:10', 'app/routes/files.$.tsx:4 escapes q'], ['src/a.js:10', 'src/c++/db.js:22 binds q'],
+      ['src/a.js:10 (login handler)', 'src/a.js:4 escapes q'], ['src/a.js', 'src/b.js:4 escapes q'], ['src/a.js', 'src/data.js:4 escapes q'],
+      // A location that names no file has nothing to echo.
+      ['general', 'src/a.js:4 escapes q'], ['', 'src/a.js:4 escapes q']]) {
       r = await run({ argv: '412 --security on', review: stub([{ ...B1, location }], { verdicts: [v(1, 'refuted', evidence)] }) })
       check(pr0(r).security.findings[0].refuted === true && pr0(r).security.findings[0].blocking === false,
         `a finding at ${location} is refuted by "${evidence}": that cites another location`, `${location} / "${evidence}": ` + JSON.stringify(pr0(r).security.findings[0]))
@@ -2424,8 +2468,8 @@ for (const file of workflowFiles) {
       'code-review Step 4 follows the dispatch on its depth when a security pass ran, and the body template has a ### Security pass section')
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf8'), usage = readFileSync(join(ROOT, 'docs/usage.md'), 'utf8')
     check([readme, usage].every((t) => /code review publishes the security findings/.test(t) && /narrows its Step 4/.test(t) && /`coverage: diff`/.test(t)
-      && /saving is unmeasured/.test(t)),
-    'README and docs/usage.md say the code review publishes the security findings, when Step 4 is narrowed, and that the saving is unmeasured')
+      && /The\s+eval\s+found\s+no\s+saving/.test(t)),
+    'README and docs/usage.md say the code review publishes the security findings, when Step 4 is narrowed, and that the eval found no saving')
   }
 
   // --- The security re-check: after a fix, the fix's own diff is attacked again when a blocking

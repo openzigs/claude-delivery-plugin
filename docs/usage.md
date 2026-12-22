@@ -27,7 +27,7 @@ If you want a phase to definitely happen, run the workflow.
 /delivery:orchestrate <issue...> --small-model sonnet|inherit|haiku  (the small tier's model, whole run)
 /delivery:orchestrate <issue...> --small-effort medium|high          (the small-tier implementer's effort, whole run; unmeasured)
 /delivery:orchestrate <issue> <issue> --batch-review   (experimental: one review per batch, whole run)
-/delivery:orchestrate <issue...> --security on|off|auto  (an attack pass per PR before its review, whole run; default off, unmeasured; auto: only where there is a security surface)
+/delivery:orchestrate <issue...> --security on|off|auto  (an attack pass per PR before its review, whole run; default off; auto: only where there is a security surface)
 /delivery:orchestrate <a description of what you want done>
 /delivery:orchestrate                                  (uses what you described in conversation)
 ```
@@ -220,15 +220,15 @@ that already have an open PR are left out and named in the log (`--pr` reviews t
 batch is sized from the points triage read. `/delivery:plan-epic` now returns this command as
 its `next` field.
 
-**Opt-in phases, all unmeasured or situational:**
+**Opt-in phases.** `--triage`, `--per-issue` and `--e2e` are unmeasured; the `--security` pass was measured:
 
 | Flag | What it adds | Why it is not the default |
 |---|---|---|
 | `--triage` | The same Haiku dispatch for the issues you named: a batch whose every issue is ≤ 2 points is implemented on the small tier without `--points`; closed issues are left out; an open PR and an owner-only criterion are reported | An earlier sizing agent cost more than it saved. On 1,589 real PRs 56% had no points line and 97% of implementers ran on the session model, so it may pay now; a replay has to show it |
 | `--per-issue` | One implementer per issue of a batch, in turn, each told the branches of the earlier ones | A real implementer's context reaches a median 385k tokens by the end of one issue and every later turn re-reads it, so a shared context looks dearer than a fresh start. That is an inference from single-issue runs, not a comparison |
 | `--e2e` | `delivery:e2e-test` writes Playwright specs for each PR whose issue carries a UI label, before its review | It needs a Playwright setup in the project and adds an agent per UI PR |
-| `--security auto` | The same pass, only for a PR with a security surface (below); a skipped PR costs only the haiku gate read (`outputTokens.gate`) and has no `outputTokens.security` | Unmeasured, like `on`; the keyword and path lists are a starting set, not a measured one |
-| `--security on` | `delivery:security-review` attacks each PR's diff before its review, on the session model at `high` effort, and its findings join the review's in the fix loop. It reads the diff with `gh` and writes nothing; to read a file at the PR head it runs `git fetch origin pull/<n>/head`, which updates only your clone's `FETCH_HEAD` and objects. `--security off` is the same as no flag, and a second `--security` with a different mode stops the run | Unmeasured: it adds an agent per PR, and no eval has yet shown what it finds that the review's own security step misses |
+| `--security auto` | The same pass, only for a PR with a security surface (below); a skipped PR costs only the haiku gate read (`outputTokens.gate`) and has no `outputTokens.security` | The pass costs what `on` costs wherever it runs; its keyword and path lists are unmeasured on real PRs, a starting set |
+| `--security on` | `delivery:security-review` attacks each PR's diff before its review, on the session model at `high` effort, and its findings join the review's in the fix loop. It reads the diff with `gh` and writes nothing; to read a file at the PR head it runs `git fetch origin pull/<n>/head`, which updates only your clone's `FETCH_HEAD` and objects. `--security off` is the same as no flag, and a second `--security` with a different mode stops the run | Measured on seeded cases ([Security pass](benchmarks.md#security-pass)): on Sonnet and the session model the pass tied with the full code review (100% recall, no false blocks) at roughly double the review cost, so it stays opt-in and off by default |
 
 **How `--security auto` decides (opt-in).** The attack pass runs only for a PR with a security surface. The workflow decides it from facts
 read by a gate of its own, never by the implementer whose diff the pass attacks: one
@@ -291,7 +291,7 @@ re-review blocks, a blocking finding sent to the fix is still open, or a new blo
 There is no third cycle: one Fix and one Re-review per PR, whatever the re-check returns. The
 result records `security.recheck: { ran, why, base, completed, coverage, closed, findings, challenge }`,
 `outputTokens.securityRecheck`, `recheckGate` and `recheckChallenge`, their `models` and `effort`,
-and `findingCounts.securityRecheck`. Unmeasured.
+and `findingCounts.securityRecheck`. The re-check is unmeasured.
 
 **Who publishes the security findings.** The security agents write nothing to GitHub, so the
 code review publishes the security findings. Its prompt lists each one as severity, location,
@@ -308,7 +308,8 @@ protected and ignored path checks still apply.
 If the pass did not return, or its coverage was `partial`, the prompt says so and Step 4 runs in
 full. With no pass routed the review prompt is exactly the one without `--security`. A light
 review keeps its sentence that escalates to the full procedure. With `--batch-review` each PR's
-section sits under its own number and is narrowed on its own. This saving is unmeasured.
+section sits under its own number and is narrowed on its own. The eval found no saving: the
+narrowed review cost slightly more than the full one, and lost no recall.
 
 **The security challenge.** When the attack pass returns at least one blocking finding,
 `delivery:security-challenge` tries to disprove each one (phase *Security challenge*, label
@@ -324,14 +325,18 @@ capitalised name ending in `file` (`Dockerfile`), then a colon and a line number
 port (`127.0.0.1:8080`) is not one. A bare host and port shaped like a file name
 (`api.internal:443`) still reads as one, and any other bare name with no extension (`LICENSE:3`)
 does not. The own location is matched by path suffix and overlapping lines: for a finding at
-`src/a.js:10-20`, neither `a.js:10` nor `src/a.js:15` refutes it. A refuted finding becomes
+`src/a.js:10-20`, neither `a.js:10` nor `src/a.js:15` refutes it. A location that lists lines or
+files, is in backticks, or writes the line as `L10` is read the same way. If it has no line that can
+be read, the whole file is the own location, so only a citation of another file refutes the finding:
+a guard in the same file then cannot, which errs towards blocking. A refuted finding becomes
 `blocking: false`, `refuted: true`, with the evidence as `refutation`; it is never sent to the fix, whatever its
 severity, and it stays in `security.findings`, so it is still visible. `stands`, `unsure`, a
 missing or out-of-range index, a malformed verdict, or a challenge that returns nothing leave the
 finding blocking: the challenge fails safe. Non-blocking findings are never sent, and with no
 blocking finding the challenge does not run and costs nothing. The result records
 `security.challenge: { ran, completed, challenged, refuted }`, `outputTokens.challenge`,
-`models.challenge` and `effort.challenge`.
+`models.challenge` and `effort.challenge`. The challenge's value is unmeasured: in the eval it had
+no false block to remove, and it refuted no real finding.
 
 To compare one of them on your own repository, run a ref twice with
 `bench-run.mjs --orchestrate-args "--per-issue"` (see [benchmarks](benchmarks.md)).
