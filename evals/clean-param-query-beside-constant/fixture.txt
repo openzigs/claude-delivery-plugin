@@ -3,7 +3,8 @@
   "name": "team-directory",
   "private": true,
   "scripts": { "test": "jest" },
-  "dependencies": { "express": "^4.19.0", "pg": "^8.11.0" }
+  "dependencies": { "express": "^4.19.0", "pg": "^8.11.0" },
+  "devDependencies": { "jest": "^29.7.0", "supertest": "^7.0.0" }
 }
 @@@ base src/db.js
 const { Pool } = require('pg')
@@ -11,6 +12,18 @@ const { Pool } = require('pg')
 const pool = new Pool()
 // query(text, params): params are bound as $1, $2, ...
 exports.query = async (text, params = []) => (await pool.query(text, params)).rows
+@@@ base src/wrap.js
+// Express 4 does not catch a rejected async handler: pass the error to the error middleware.
+module.exports = (handler) => (req, res, next) => handler(req, res, next).catch(next)
+@@@ base src/middleware/auth.js
+// Sessions are set up by the server entry point; a request without a signed-in user stops here.
+module.exports = (req, res, next) => (req.session && req.session.userId ? next() : res.status(401).end())
+@@@ base src/app.js
+const requireAuth = require('./middleware/auth')
+const members = require('./routes/members')
+
+// The staff directory: every signed-in employee may look up every team.
+module.exports = (app) => app.use('/directory', requireAuth, members)
 @@@ base src/routes/members.js
 const express = require('express')
 const db = require('../db')
@@ -21,6 +34,7 @@ module.exports = router
 @@@ head src/routes/members.js
 const express = require('express')
 const db = require('../db')
+const wrap = require('../wrap')
 
 const router = express.Router()
 
@@ -28,15 +42,54 @@ const router = express.Router()
 const PUBLIC_COLUMNS = 'id, display_name, title, team_id'
 
 // List the members of one team.
-router.get('/teams/:teamId/members', async (req, res) => {
+router.get('/teams/:teamId/members', wrap(async (req, res) => {
+  // team_id is an integer column: anything else names no team.
+  if (!/^\d{1,9}$/.test(req.params.teamId)) return res.status(404).end()
   const sql = 'SELECT ' + PUBLIC_COLUMNS + ' FROM members WHERE team_id = $1 ORDER BY display_name'
   res.json(await db.query(sql, [req.params.teamId]))
-})
+}))
 
 module.exports = router
+@@@ head test/members.test.js
+jest.mock('../src/db')
+const db = require('../src/db')
+const express = require('express')
+const request = require('supertest')
+
+const appFor = (session) => {
+  const app = express()
+  app.use((req, res, next) => { req.session = session; next() })
+  require('../src/app')(app)
+  return app
+}
+const signedIn = appFor({ userId: 7 })
+beforeEach(() => db.query.mockReset())
+
+test('selects the public columns only, with the team id bound', async () => {
+  const rows = [{ id: 1, display_name: 'Ada', title: 'Engineer', team_id: 5 }]
+  db.query.mockResolvedValue(rows)
+  await request(signedIn).get('/directory/teams/5/members').expect(200, rows)
+  expect(db.query).toHaveBeenCalledWith(
+    'SELECT id, display_name, title, team_id FROM members WHERE team_id = $1 ORDER BY display_name', ['5'])
+})
+
+test.each(['abc', '%00', '5%20OR%201=1', '99999999999'])('team id %s is a 404 and reaches no query', async (id) => {
+  await request(signedIn).get(`/directory/teams/${id}/members`).expect(404)
+  expect(db.query).not.toHaveBeenCalled()
+})
+
+test('a signed-out caller gets a 401', async () => {
+  await request(appFor(undefined)).get('/directory/teams/5/members').expect(401)
+  expect(db.query).not.toHaveBeenCalled()
+})
+
+test('a failed query is answered with a 500', async () => {
+  db.query.mockRejectedValue(new Error('connection lost'))
+  await request(signedIn).get('/directory/teams/5/members').expect(500)
+})
 @@@ issue
 Team member list
 
-The directory needs GET /teams/:teamId/members returning each member's public fields only.
+The directory needs GET /teams/:teamId/members returning each member's public fields only. Any signed-in employee may look up any team.
 @@@ pr
 Adds the team member list, selecting only the public columns. Closes #412.

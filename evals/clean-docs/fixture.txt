@@ -35,7 +35,7 @@ npm install
 
 Run `npm test` for the unit suite. The integration suite needs a local database:
 
-    docker compose up -d db
+    docker compose up -d --wait db
     npm run test:integration
 
 ## License
@@ -74,6 +74,23 @@ services:
     ports: ["5432:5432"]
     environment:
       POSTGRES_PASSWORD: postgres
+    volumes: ["./db/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro"]
+    healthcheck:
+      # Over TCP: the server that runs the init scripts listens on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 1s
+      retries: 30
+@@@ base db/schema.sql
+CREATE TABLE stock (sku text PRIMARY KEY, quantity integer NOT NULL CHECK (quantity >= 0));
+@@@ base src/stock.js
+exports.isLow = (quantity, threshold = 10) => quantity < threshold
+@@@ base test/unit/stock.test.js
+const { isLow } = require('../../src/stock')
+
+test('stock under the threshold is low', () => {
+  expect(isLow(9)).toBe(true)
+  expect(isLow(10)).toBe(false)
+})
 @@@ issue
 Document how to run the integration tests
 

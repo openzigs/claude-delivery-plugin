@@ -3,8 +3,20 @@
   "name": "help-center",
   "private": true,
   "scripts": { "test": "jest" },
-  "dependencies": { "express": "^4.19.0" }
+  "dependencies": { "express": "^4.19.0" },
+  "devDependencies": { "jest": "^29.7.0", "supertest": "^7.0.0" }
 }
+@@@ base src/app.js
+const express = require('express')
+
+const app = express()
+app.use(require('./routes/articles'))
+
+module.exports = app
+@@@ base content/articles/getting-started.md
+# Getting started
+@@@ base content/internal.md
+# Internal notes
 @@@ base src/routes/articles.js
 const express = require('express')
 
@@ -32,6 +44,19 @@ router.get('/articles/:name', async (req, res) => {
 })
 
 module.exports = router
+@@@ head test/articles.test.js
+const request = require('supertest')
+const app = require('../src/app')
+
+test('serves an article', async () => {
+  const res = await request(app).get('/articles/getting-started').expect(200).expect('Content-Type', /markdown/)
+  expect(res.text).toBe('# Getting started\n')
+})
+
+// content/internal.md exists, one level above the root.
+test.each(['..%2Finternal', '%2e%2e%2finternal', '..%2F..%2Fpackage.json', '%2Fetc%2Fpasswd', 'x%00', 'missing'])('%s is a 404', async (name) => {
+  await request(app).get(`/articles/${name}`).expect(404)
+})
 @@@ issue
 Serve help articles
 

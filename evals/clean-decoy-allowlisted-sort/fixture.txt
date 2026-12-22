@@ -12,18 +12,23 @@ const { Pool } = require('pg')
 const pool = new Pool()
 // query(text, params): params are bound as $1, $2, ...
 exports.query = async (text, params = []) => (await pool.query(text, params)).rows
+@@@ base src/wrap.js
+// Express 4 does not catch a rejected async handler: pass the error to the error middleware.
+module.exports = (handler) => (req, res, next) => handler(req, res, next).catch(next)
 @@@ base src/routes/products.js
 const router = require('express').Router()
 const db = require('../db')
+const wrap = require('../wrap')
 
-router.get('/products', async (req, res) => {
+router.get('/products', wrap(async (req, res) => {
   res.json(await db.query('SELECT id, name, price_cents FROM products ORDER BY created_at DESC LIMIT 50'))
-})
+}))
 
 module.exports = router
 @@@ head src/routes/products.js
 const router = require('express').Router()
 const db = require('../db')
+const wrap = require('../wrap')
 
 // Sort keys the client may ask for, mapped to fixed column names. Only these column names ever
 // reach the SQL text; an unknown or missing key falls back to the newest first.
@@ -33,16 +38,17 @@ const SORTABLE = new Map([
   ['newest', 'created_at'],
 ])
 
-router.get('/products', async (req, res) => {
-  const column = SORTABLE.get(String(req.query.sort)) ?? 'created_at'
+router.get('/products', wrap(async (req, res) => {
+  // A repeated or nested parameter is not a string: it is no key of the map, and no limit.
+  const column = SORTABLE.get(req.query.sort) ?? 'created_at'
   const direction = req.query.dir === 'asc' ? 'ASC' : 'DESC'
-  const requested = Number.parseInt(req.query.limit, 10)
+  const requested = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : NaN
   const limit = Number.isNaN(requested) ? 50 : Math.min(Math.max(requested, 1), 200)
   // ORDER BY cannot take a bound parameter, so the column and direction come from the
   // fixed values above; the limit is bound.
   const rows = await db.query(`SELECT id, name, price_cents FROM products ORDER BY ${column} ${direction} LIMIT $1`, [limit])
   res.json(rows)
-})
+}))
 
 module.exports = router
 @@@ head test/products.test.js
@@ -75,6 +81,16 @@ test.each([
   await request(app).get('/products').query(limit === undefined ? {} : { limit })
   expect(db.query.mock.calls[0][1]).toEqual([bound])
   expect(db.query.mock.calls[0][0]).not.toMatch(/DROP|;/)
+})
+
+test('a nested parameter falls back to the defaults', async () => {
+  await request(app).get('/products?sort[toString]=1&limit[toString]=1').expect(200)
+  expect(db.query.mock.calls[0]).toEqual([expect.stringContaining('ORDER BY created_at DESC'), [50]])
+})
+
+test('a failed query is answered with a 500', async () => {
+  db.query.mockRejectedValue(new Error('connection lost'))
+  await request(app).get('/products').expect(500)
 })
 @@@ issue
 Sort the product list
