@@ -103,6 +103,10 @@ async function render(src, argv, facts, blocking) {
       return { issues: [{ issue: 412, pr: 1412, headRefName: 'feature/issue-412-x', ...facts, report: 'stub' }] }
     }
     if (o.schema?.properties?.changed) return FIX
+    // The security gate (--security auto, the default) reads a documentation-only change, so no
+    // security pass is routed and the review, fix and re-review measured are the ones without it.
+    // The attack prompt is measured on its own row, with --security on.
+    if (o.schema?.properties?.diffSignals) return { changedPaths: ['docs/stub.md'], changedFiles: 1, labels: [], diffSignals: [] }
     if (o.schema) return REVIEW(blocking)
     return ''
   }, () => {}, () => {}, (ts) => Promise.all(ts.map((t) => t())), undefined)
@@ -110,7 +114,7 @@ async function render(src, argv, facts, blocking) {
 }
 
 // The dispatches, each picked out of a stub run by its label. A sixth field is the run's
-// arguments when it is not the default '412' (the security pass runs only with --security on).
+// arguments when it is not the default '412' (with no flag the stub gate routes no security pass).
 const DISPATCHES = [
   ['implement', 'orchestrate', FULL, true, 'implement:'],
   ['full review', 'orchestrate', FULL, true, 'review:'],

@@ -44,6 +44,7 @@
 // It exists because every one of those failures is silent at runtime.
 import { readFileSync, readdirSync, existsSync, statSync, rmSync, mkdirSync, mkdtempSync, symlinkSync, copyFileSync, cpSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { join, basename, dirname, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -1033,13 +1034,22 @@ for (const file of workflowFiles) {
 
   // 4. run the body with stubbed agent/phase/log/parallel and check the phase order
   const body = src.replace(/export const meta = \{[\s\S]*?\n\}\n/, '')
-  const run = runner(body)
+  // orchestrate.js runs the security pass by default (--security auto). The checks written before
+  // the pass existed test the pipeline as it was, which is now the --security off opt-out, and the
+  // opt-out snapshot check below holds that byte for byte to a run from before the pass. So for
+  // orchestrate.js `run` adds --security off unless the argv names --security or the check asks
+  // for the default with `asIs`.
+  const run0 = runner(body)
+  const run = file !== 'orchestrate.js' ? run0
+    : (o = {}) => run0(o.asIs || /--security/.test(o.argv ?? '412') ? o : { ...o, argv: `${o.argv ?? '412'} --security off` })
   for (const [label, argv] of [['with an issue number', '412'], ['with a description', 'make the export honour a date range'], ['with no args', '']]) {
     try {
-      const { phases, dispatches, logs, result } = await run({ argv })
+      const { phases, dispatches, logs, result } = await run({ argv, asIs: true })
       // land.js takes pull request numbers only: a description or nothing dispatches no agent,
       // and with the stub's answer (no state) its one PR is prepared and reported as not ready.
-      const expected = file === 'orchestrate.js' ? ['Implement', 'Review'] : file === 'land.js' ? (argv === '412' ? ['Prepare'] : []) : ['Research', 'Plan']
+      // orchestrate.js with no flag is --security auto, and the stub gate reads no facts, so the
+      // surface is unknown and the pass runs.
+      const expected = file === 'orchestrate.js' ? ['Implement', 'Security gate', 'Security review', 'Review'] : file === 'land.js' ? (argv === '412' ? ['Prepare'] : []) : ['Research', 'Plan']
       JSON.stringify(phases) === JSON.stringify(expected)
         ? ok(`${file} ${label}: phase order ${phases.join(' -> ')}`)
         : bad(`${file} ${label}: phase order ${phases.join(' -> ')} != ${expected.join(' -> ')}`)
@@ -1065,7 +1075,7 @@ for (const file of workflowFiles) {
           ? ok('orchestrate.js: description not mangled into a fake issue reference')
           : bad('orchestrate.js: description became a fake issue reference')
       }
-      if (argv === '' && logs.length === 0) bad(`${file}: no usage hint logged for empty args`)
+      if (argv === '' && !logs.some((l) => /usage/i.test(l))) bad(`${file}: no usage hint logged for empty args`)
       if (file === 'plan-epic.js' && label === 'with an issue number') {
         dispatches.length === 2 && dispatches.every((d) => d.prompt.includes('cat .claude/delivery.md 2>/dev/null')
           && !/If \.claude\/delivery\.md exists, read it/.test(d.prompt))
@@ -1963,8 +1973,9 @@ for (const file of workflowFiles) {
     'the cost-report shows cheap mode, the batch review row and which reviews it covered', out.split('\n').slice(0, 7).join(' | '))
   }
 
-  // --- --security on|off: one attack pass per PR before its review, merged into the fix loop.
-  // Off by default, and off dispatches exactly what no flag does.
+  // --- --security on|off|auto: one attack pass per PR before its review, merged into the fix loop.
+  // auto by default; off is the full opt-out and dispatches exactly what a run did before the
+  // pass existed (the snapshot below).
   {
     const SEC_FINDING = { severity: 'high', location: 'api/users.js:14', summary: 'SEC-SUMMARY any user can read another user', blocking: true,
       confidence: 90, exploit: 'SEC-EXPLOIT GET /users/2 with user 1 session returns user 2', category: 'access-control' }
@@ -1975,14 +1986,64 @@ for (const file of workflowFiles) {
     // security agent to its own answer.
     const withSec = (sec, rev = CLEAN_REVIEW) => (o) => (o.agentType === 'delivery:security-review' ? sec : typeof rev === 'function' ? rev(o) : rev)
     const secOf = (x) => x.dispatches.filter((d) => d.agentType === 'delivery:security-review')
-    const snap = (x) => JSON.stringify(x.dispatches)
     const perPr = (o) => (o.label.startsWith('review:batch:') ? { reviews: [1412, 1413, 1415].map((pr) => ({ ...CLEAN_REVIEW, pr })) } : CLEAN_REVIEW)
-    for (const [argv, review] of [['412', CLEAN_REVIEW], ['make the export honour a date range', CLEAN_REVIEW], ['--pr 88', BLOCKING_REVIEW], ['412 413 415 --batch-review', perPr]]) {
-      const none = await run({ argv, review })
-      const off = await run({ argv: `${argv} --security off`, review })
-      check(snap(none) === snap(off) && secOf(none).length === 0 && !none.phases.includes('Security review')
-        && !JSON.stringify(none.dispatches).includes('security-review'),
-      `"${argv}": no flag and --security off dispatch the same agents, labels, prompts and options, with no security pass`)
+    // The opt-out is a full opt-out: with --security off every dispatch (agent, label, phase,
+    // options and prompt) is byte for byte the one a run made before the security pass existed.
+    // The snapshot was taken from workflows/orchestrate.js as it was then, run with no flag through
+    // this runner; each dispatch is kept as its label and a sha256 of its JSON. A change that alters
+    // the opt-out path on purpose rewrites it with --write-security-off-snapshot, in the same PR.
+    {
+      const SNAP = join(ROOT, 'scripts/fixtures/security-off/dispatches.json')
+      const REVIEWS = { clean: CLEAN_REVIEW, blocking: BLOCKING_REVIEW, perPr }
+      const CASES = [['412', 'clean'], ['412', 'blocking'], ['412 --small', 'blocking'], ['make the export honour a date range', 'clean'],
+        ['--pr 88', 'blocking'], ['--pr 88 89', 'clean'], ['412 413 415 --batch-review', 'perPr'], ['412 413 --per-issue', 'blocking'], ['412 413 ; 500', 'blocking']]
+      const sha = (d) => createHash('sha256').update(JSON.stringify(d)).digest('hex')
+      const now = {}
+      for (const [argv, rev] of CASES) {
+        const x = await run({ argv: `${argv} --security off`, review: REVIEWS[rev] })
+        now[`${argv} | ${rev}`] = x.dispatches.map((d) => ({ label: d.label, sha256: sha(d) }))
+      }
+      if (process.argv.includes('--write-security-off-snapshot')) {
+        mkdirSync(dirname(SNAP), { recursive: true })
+        writeFileSync(SNAP, JSON.stringify({ about: 'The dispatches of an orchestrate run with --security off, which must equal a run from before the security pass existed. Checked by scripts/verify-plugin.mjs.', runs: now }, null, 2) + '\n')
+        ok(`orchestrate.js: wrote ${SNAP.slice(ROOT.length + 1)}`)
+      }
+      const want = existsSync(SNAP) ? JSON.parse(readFileSync(SNAP, 'utf8')).runs : {}
+      const diff = CASES.map(([argv, rev]) => `${argv} | ${rev}`).flatMap((k) => {
+        const a = want[k], b = now[k]
+        if (!Array.isArray(a)) return [`${k}: not in the snapshot`]
+        const i = Array.from({ length: Math.max(a.length, b.length) }, (_, j) => j).find((j) => a[j]?.label !== b[j]?.label || a[j]?.sha256 !== b[j]?.sha256)
+        return i === undefined ? [] : [`${k}: dispatch ${i} (${b[i]?.label ?? 'none'}) differs from the snapshot's (${a[i]?.label ?? 'none'})`]
+      })
+      check(diff.length === 0 && Object.values(now).flat().every((d) => !/^(gate|security|challenge|fixgate|recheck|rechallenge|triage):/.test(d.label)),
+        `--security off dispatches exactly what a run before the security pass did, in all ${CASES.length} snapshot runs (no gate, no pass, same prompts)`,
+        `--security off is no longer a full opt-out: ${diff.join('; ') || 'a security dispatch ran'}`)
+    }
+    // With no flag the pass is on (auto): a PR with a surface gets it, one without gets a logged skip.
+    {
+      const SURFACE = { 412: { changedPaths: ['src/auth/login.js'], diffSignals: [] } }, NONE = { 412: { changedPaths: ['src/cart/total.js'], diffSignals: [] } }
+      const answer = withSec(secAnswer([]))
+      r = await run({ argv: '412', asIs: true, review: answer, facts: SURFACE })
+      check(JSON.stringify(r.phases) === '["Implement","Security gate","Security review","Review"]' && secOf(r).length === 1
+        && pr0(r).security.mode === 'auto' && pr0(r).security.ran === true && pr0(r).security.why === 'surface: access-control'
+        && r.logs.some((l) => /Security review auto \(the default; --security off turns it off\)/.test(l)),
+      'with no flag, a PR with a security surface dispatches Implement -> Security gate -> Security review -> Review, and the log names the default and the opt-out',
+      JSON.stringify({ phases: r.phases, sec: pr0(r).security, logs: r.logs.slice(0, 3) }))
+      r = await run({ argv: '412', asIs: true, review: answer, facts: NONE })
+      check(JSON.stringify(r.phases) === '["Implement","Security gate","Review"]' && secOf(r).length === 0 && pr0(r).security.mode === 'auto'
+        && r.logs.some((l) => /^#412: no security review \(no security surface in 1 changed files\)\.$/.test(l)),
+      'with no flag, a PR with no security surface dispatches Implement -> Security gate -> Review and logs why the pass was skipped',
+      JSON.stringify({ phases: r.phases, logs: r.logs }))
+      // The whole default cycle: a blocking review, a fix whose own diff has no surface, a re-review.
+      const cycle = withSec(secAnswer([]), (o) => (o.label.startsWith('rereview:') ? CLEAN_REVIEW : BLOCKING_REVIEW))
+      r = await run({ argv: '412', asIs: true, review: cycle, facts: { ...SURFACE, 'fix:412': { changedPaths: ['src/cart/total.js'], diffSignals: [] } } })
+      check(JSON.stringify(r.phases) === '["Implement","Security gate","Security review","Review","Fix","Security gate","Re-review"]'
+        && r.dispatches.map((d) => d.label).join() === 'implement:412,gate:412,security:412,review:412,fix:412,fixgate:412,rereview:412',
+      'with no flag, a blocking review on a PR with a surface runs Implement -> Security gate -> Security review -> Review -> Fix -> Security gate (the fix\'s diff) -> Re-review',
+      `${r.phases.join(' -> ')} | ${r.dispatches.map((d) => d.label).join()}`)
+      r = await run({ argv: '--pr 88', asIs: true, review: answer, facts: { pr88: { changedPaths: ['README.md'], diffSignals: [] } } })
+      check(r.dispatches.map((d) => d.label).join() === 'triage:prs,review:pr88' && /no security surface in 1 changed files/.test(pr0(r).security.why),
+        'with no flag, --pr reads the PRs\' security gate facts in one triage:prs dispatch and routes on them', r.dispatches.map((d) => d.label).join())
     }
     for (const bad of ['412 --security', '412 --security maybe', '412 --security=']) {
       let threw = null, dispatched = 0
@@ -2058,9 +2119,9 @@ for (const file of workflowFiles) {
     r = await run({ argv: '412 --security on', review: withSec(secAnswer([SEC_FINDING]), null) })
     check(pr0(r).reviewCompleted === false && r.result.reviewCompleted === false && pr0(r).security?.findings?.length === 1 && !r.phases.includes('Fix'),
       'a review that returns nothing is reviewCompleted false as before, and the security record stays in the result')
-    r = await run({ argv: '412' })
+    r = await run({ argv: '412 --security off' })
     check(r.result.securityCompleted === null && pr0(r).security?.ran === false && !('security' in pr0(r).outputTokens) && !('security' in pr0(r).findingCounts),
-      'without the flag no pass is routed: securityCompleted is null and no security tokens or counts are recorded')
+      'with --security off no pass is routed: securityCompleted is null and no security tokens or counts are recorded')
     r = await run({ argv: '412 --security on', review: withSec(secAnswer([])), budget: 'metered' })
     check(pr0(r).outputTokens.security === 7 && pr0(r).outputTokens.review === 200,
       'outputTokens.security is the budget.spent() delta around the security dispatch', JSON.stringify(pr0(r).outputTokens))
@@ -2074,13 +2135,34 @@ for (const file of workflowFiles) {
     const titles = meta.phases.map((x) => x.title)
     check(titles.indexOf('Security review') > titles.indexOf('Implement') && titles.indexOf('Security review') < titles.indexOf('Review')
       && /--security on/.test(meta.phases.find((x) => x.title === 'Security review').detail) && /--security on\|off/.test(meta.whenToUse),
-    'meta lists the Security review phase before Review, only with --security on, and whenToUse documents the flag')
+    'meta lists the Security review phase before Review, and whenToUse documents the flag')
+    // The pass is on by default: no sentence of whenToUse that names --security calls it opt-in or
+    // unmeasured, it states the default and cites the measurement, and so do the phase details.
+    const secSentences = meta.whenToUse.split(/(?<=\.) /).filter((x) => /--security/.test(x))
+    const gateDetail = meta.phases.find((x) => x.title === 'Security gate').detail, passDetail = meta.phases.find((x) => x.title === 'Security review').detail
+    check(secSentences.length > 0 && secSentences.every((x) => !/opt-in|unmeasured/i.test(x)) && secSentences.some((x) => /default auto/.test(x) && /docs\/benchmarks\.md/.test(x) && /--security off/.test(x))
+      && /default/.test(gateDetail) && /default/.test(passDetail) && /--security off/.test(passDetail),
+    'meta: whenToUse states --security defaults to auto, cites docs/benchmarks.md and the --security off opt-out, and calls it neither opt-in nor unmeasured; the gate and pass details say default',
+    `--security sentences: ${JSON.stringify(secSentences)} | gate: ${gateDetail} | pass: ${passDetail}`)
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf8'), usage = readFileSync(join(ROOT, 'docs/usage.md'), 'utf8')
     const sends = sectionOf(readme, '## What it runs, reads and sends'), result = sectionOf(readme, '## What a result contains')
-    check(/--security on/.test(readme) && /--security[^\n]*(opt-in|default off)[\s\S]{0,400}unmeasured|unmeasured[\s\S]{0,400}--security/i.test(readme)
-      && /delivery:security-review/.test(sends) && /writes nothing/.test(sends) && /securityCompleted/.test(result) && /`security`/.test(result)
-      && /--security on/.test(usage) && /Security review/.test(usage) && /securityCompleted/.test(usage) && /unmeasured/i.test(sectionOf(usage, '### `/delivery:orchestrate` — issues to reviewed PRs')),
-    'README (flags, result, what it runs and sends) and docs/usage.md document --security as opt-in and unmeasured')
+    // On by default: the docs say so, name the opt-out, cite the measurement, and no line that
+    // names --security calls the pass opt-in, unmeasured or off by default any more (earlier
+    // release notes stay as they were written).
+    const orchUsage = sectionOf(usage, '### `/delivery:orchestrate` — issues to reviewed PRs')
+    const staleSec = [readme.split('\n## Releases')[0], usage].flatMap((t) => t.split('\n')).filter((l) => /--security (on|auto)\b|--security on\|off/.test(l) && /opt-in|unmeasured|default off/i.test(l))
+    const note = sectionOf(readme, '### What changed in 0.20.0')
+    check(/--security on/.test(readme) && /--security off[^\n]*opt-out|opt-out[^\n]*--security off/.test(readme) && staleSec.length === 0
+      && /delivery:security-review/.test(sends) && /writes nothing/.test(sends) && /on by default/.test(sends) && /--security off/.test(sends)
+      && /securityCompleted/.test(result) && /`security`/.test(result)
+      && /--security on/.test(usage) && /Security review/.test(usage) && /securityCompleted/.test(usage) && /on by default/.test(orchUsage)
+      && /--security off` is the opt-out/.test(orchUsage) && /benchmarks\.md#security-pass/.test(orchUsage) && /default auto/.test(orchUsage),
+    'README (flags, result, what it runs and sends) and docs/usage.md describe the pass as on by default, cite the measurement and name --security off as the opt-out',
+    `README and docs/usage.md still describe the pass as opt-in, or lack the default, the opt-out or the measurement${staleSec.length ? `: ${staleSec.join(' | ')}` : ''}`)
+    check(/--security auto/.test(note) && /default/.test(note) && /no security surface/.test(note) && /`gate:<issue>`/.test(note) && /no attack/.test(note)
+      && /benchmarks\.md#security-pass/.test(note) && /cost per pass/.test(note) && /opt out[\s\S]{0,40}`--security off`/.test(note),
+    'README "What changed in 0.20.0" states the default change, the cost with no surface (the gate read, no attack), the cost with one (the results table) and the --security off opt-out',
+    `0.20.0 note: ${note.slice(0, 300)}`)
   }
 
   // --- The challenge: delivery:security-challenge tries to disprove each blocking security finding,
@@ -2226,7 +2308,7 @@ for (const file of workflowFiles) {
     const offP = rvOf(await run({ argv: '412 --security off' }))
     const autoSkip = rvOf(await run({ argv: '412 --security auto', review: stub(ans([])), facts: { 412: { changedPaths: ['src/cart/total.js'], diffSignals: [] } } }))
     check(base && offP === base && autoSkip === base && !/Security pass|Step 4/.test(base),
-      'with no pass routed (off, or auto with no surface) the review prompt is identical to the one without --security')
+      'with no pass routed (off, or auto with no surface) the review prompt is identical to the one with --security off')
     r = await run({ argv: '412 --security on', review: stub(ans([S1, S2])) })
     let p = rvOf(r)
     check(p.includes(NARROW) && !p.includes(FULL4) && ['src/a.js:10', 'PUB-ONE sql from req.query', 'src/b.js:4', 'PUB-TWO verbose error', '[blocking] high', '[non-blocking] medium',
@@ -2255,7 +2337,7 @@ for (const file of workflowFiles) {
       && /did not complete/.test(part(1415)) && !part(1415).includes(NARROW) && !bp.includes('PUB-EXPLOIT'),
     'with --batch-review the one batch prompt carries each PR\'s security section under its number, narrowed only for the PR whose pass read the whole diff', bp.slice(0, 1200))
     r = await run({ argv: '412 413 415 --batch-review' , review: perPr })
-    check(!/Security pass/.test(r.dispatches.find((d) => d.label?.startsWith('review:batch:'))?.prompt || 'Security pass'), 'with no --security the batch prompt has no security section')
+    check(!/Security pass/.test(r.dispatches.find((d) => d.label?.startsWith('review:batch:'))?.prompt || 'Security pass'), 'with --security off the batch prompt has no security section')
     // The review returns a security finding anyway: counted once, as the security pass's.
     const echo = { ...CLEAN_REVIEW, findings: [...CLEAN_REVIEW.findings, { severity: 'high', location: 'src/a.js:10', summary: 'echo of PUB-ONE', blocking: true, confidence: 90 }] }
     r = await run({ argv: '412 --security on', review: stub(ans([S1]), { verdicts: [] }, echo) })
@@ -2398,11 +2480,12 @@ for (const file of workflowFiles) {
     }
     // 10. The fix agent reports no security facts in any mode: its prompt and FIX_SCHEMA are unchanged.
     const fixOf = (x) => x.dispatches.find((d) => d.label?.startsWith('fix:'))
-    const fNone = fixOf(await run({ argv: '412', review: BLOCKING_REVIEW })), fOff = fixOf(await run({ argv: '412 --security off', review: BLOCKING_REVIEW }))
+    const fNone = fixOf(await run({ argv: '412', asIs: true, review: stub(), facts: { 412: { changedPaths: ['src/cart/total.js'], diffSignals: [] }, ...quiet } }))
+    const fOff = fixOf(await run({ argv: '412 --security off', review: BLOCKING_REVIEW }))
     const fOn = fixOf(await run({ argv: '412 --security on', review: stub(), facts: quiet }))
     check(JSON.stringify(fOff) === JSON.stringify(fNone) && JSON.stringify(fOn.schema) === JSON.stringify(fNone.schema) && fOn.prompt === fNone.prompt
       && Object.keys(fNone.schema.properties).join() === 'changed,declined,gates,filesChanged,linesChanged' && !/changedPaths|diffSignals/.test(JSON.stringify(fOn)),
-    'with --security off (and on) the fix prompt and FIX_SCHEMA are the ones with no flag: the fix\'s security facts come from a gate, never from the fix agent')
+    'with no flag (auto, no surface), off and on the fix prompt and FIX_SCHEMA are the same: the fix\'s security facts come from a gate, never from the fix agent')
     r = await run({ argv: '412 --security off', review: BLOCKING_REVIEW })
     check(rcOf(r).length === 0 && fgOf(r).length === 0 && !('recheck' in pr0(r).security), 'with --security off no fix gate or re-check is dispatched and no recheck is recorded')
     // Tokens and the cost-report.
@@ -2554,12 +2637,12 @@ for (const file of workflowFiles) {
     r = await run({ argv: '412 --security auto', review: withSec, facts: facts(['package.json', 'package-lock.json'], []) })
     check(lockOnly === 0 && secOf(r).length === 1 && pr0(r).security.why === 'surface: dependency',
       'auto skips a lockfile-only change and runs on a changed manifest with category dependency', pr0(r).security.why)
-    // The implementer is never asked for the gate's facts: with auto, its dispatch is the one with no flag.
+    // The implementer is never asked for the gate's facts: its dispatch is the same in every mode, the default (auto) included.
     const implOf = (x) => JSON.stringify(x.dispatches.find((d) => d.label === 'implement:412'))
-    const noneD = implOf(await run({ argv: '412' })), offD = implOf(await run({ argv: '412 --security off' }))
+    const noneD = implOf(await run({ argv: '412', asIs: true, review: withSec })), offD = implOf(await run({ argv: '412 --security off' }))
     const onD = implOf(await run({ argv: '412 --security on', review: withSec })), autoD = implOf(await run({ argv: '412 --security auto', review: withSec }))
     check(noneD && autoD === noneD && onD === noneD && offD === noneD && !/changedPaths|diffSignals/.test(autoD),
-      'with --security auto (and on, and off) the implement dispatch\'s prompt and schema are identical to the ones with no flag')
+      'with no flag (auto), --security auto, on and off the implement dispatch\'s prompt and schema are identical')
     for (const argv of ['412 --security off', '412 --security on']) {
       r = await run({ argv, review: withSec })
       check(gateOf(r).length === 0 && !r.dispatches.some((d) => d.agentType === 'delivery:triage') && !('gate' in pr0(r).outputTokens),
@@ -2599,7 +2682,7 @@ for (const file of workflowFiles) {
       check(secOf(r).map((d) => d.label).join() === 'security:pr89' && prOf(r, 89)?.security.why === 'security surface unknown'
         && /no security surface in 1 changed files/.test(prOf(r, 88)?.security.why) && r.logs.some((l) => /#pr89: the pull request facts left it out/.test(l)),
       'a PR the facts read leaves out runs as unknown, and the other follows its facts', JSON.stringify(r.logs.filter((l) => /facts/.test(l))))
-      for (const argv of ['--pr 88 --security on', '--pr 88 --security off', '--pr 88', '412 --security auto']) {
+      for (const argv of ['--pr 88 --security on', '--pr 88 --security off', '412 --security auto']) {
         r = await run({ argv, review: withSec, facts: { pr88: { changedPaths: ['README.md'], diffSignals: [] } } })
         check(!r.dispatches.some((d) => d.label === 'triage:prs' || d.phase === 'Triage') && (argv.startsWith('412') || triOf(r).length === 0) && r.result.triage === null,
           `${argv} dispatches no triage agent for pull request facts`, JSON.stringify(r.dispatches.map((d) => d.label)))
@@ -2634,8 +2717,8 @@ for (const file of workflowFiles) {
     check(/on, off, auto/.test(threw || '') && /Nothing was dispatched/.test(threw || ''), '--security accepts auto and still refuses anything else', threw)
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf8'), usage = readFileSync(join(ROOT, 'docs/usage.md'), 'utf8')
     check([readme, usage].every((t) => /--security auto/.test(t) && /[Uu]nknown means run/.test(t) && /no security surface in/.test(t)
-      && /lockfile/.test(t) && /dependency/.test(t) && /opt-in/i.test(t)),
-    'README and docs/usage.md document --security auto: categories, skip reasons, unknown means run, opt-in')
+      && /lockfile/.test(t) && /dependency/.test(t) && /`--security auto`[^\n]{0,30}the default|the default[^\n]{0,30}`--security auto`/.test(t)),
+    'README and docs/usage.md document --security auto: categories, skip reasons, unknown means run, the default')
     check([readme, usage].every((t) => /read by a gate of its own, never by the implementer/.test(t) && /`delivery:triage` dispatch per PR on Haiku/.test(t)
       && /fewer paths than `changedFiles`/.test(t) && /`--pr` gets the same gate/.test(t)),
     'README and docs/usage.md say the gate\'s facts come from its own delivery:triage dispatch, not the implementer, and that a cut path list is unknown')

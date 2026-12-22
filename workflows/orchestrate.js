@@ -2,13 +2,13 @@ export const meta = {
   name: 'orchestrate',
   description: 'Run GitHub issues through implement -> review -> fix -> re-review, one PR each',
   whenToUse:
-    'Type /delivery:orchestrate <issue number> to take an issue end to end without naming agents; /delivery:orchestrate 412 413 415 to have one implementer work related issues in turn (one PR each, each reviewed); /delivery:orchestrate 412 413 ; 500 501 to run independent batches concurrently in separate git worktrees. Optional size hint: --points N or --small; --small-model sonnet|inherit|haiku picks the model of the small tier (default sonnet); --small-effort medium|high picks the effort of the small-tier implementer only (default high; medium is unmeasured, for a replay to compare). /delivery:orchestrate --pr 88 89 takes pull requests that already exist through review, fix and re-review with no implement phase. /delivery:orchestrate --epic 47 reads the epic\'s open sub-issues and their dependencies and builds the batches itself. Opt-in and unmeasured: --triage reads each issue\'s story points on haiku first so the size routing applies without a hint; --per-issue gives every issue in a batch its own implementer instead of one shared context; --e2e has delivery:e2e-test add Playwright specs to a UI-labelled PR before its review; --security on|off|auto (default off) gives every PR one attack pass from delivery:security-review before its review, whose findings join the review\'s in the fix loop; auto runs it only where the PR\'s labels, changed paths or added or removed lines show a security surface, or where that is unknown; a blocking security finding is then challenged by delivery:security-challenge, and one it refutes on a cited file:line stops blocking but stays in the result. After a fix that took a blocking security finding, or whose own diff shows a security surface, a security re-check reads the fix\'s diff alone. Experimental --batch-review reviews a batch of PRs in one review instead of one per PR (cheaper, less independent; ignored for a batch with a risk label). Unlike dispatching an implementer by hand, the review phase cannot be skipped: it is a step in this script rather than something a model has to remember. Works in any repository — the constraints come from the project\'s own CLAUDE.md, not from this file. Stops before merging.',
+    'Type /delivery:orchestrate <issue number> to take an issue end to end without naming agents; /delivery:orchestrate 412 413 415 to have one implementer work related issues in turn (one PR each, each reviewed); /delivery:orchestrate 412 413 ; 500 501 to run independent batches concurrently in separate git worktrees. Optional size hint: --points N or --small; --small-model sonnet|inherit|haiku picks the model of the small tier (default sonnet); --small-effort medium|high picks the effort of the small-tier implementer only (default high; medium is unmeasured, for a replay to compare). /delivery:orchestrate --pr 88 89 takes pull requests that already exist through review, fix and re-review with no implement phase. /delivery:orchestrate --epic 47 reads the epic\'s open sub-issues and their dependencies and builds the batches itself. Opt-in and unmeasured: --triage reads each issue\'s story points on haiku first so the size routing applies without a hint; --per-issue gives every issue in a batch its own implementer instead of one shared context; --e2e has delivery:e2e-test add Playwright specs to a UI-labelled PR before its review. On by default, as measured in docs/benchmarks.md (Security pass): --security on|off|auto (default auto; --security off turns it off) gives a PR one attack pass from delivery:security-review before its review, whose findings join the review\'s in the fix loop; auto runs it only where the PR\'s labels, changed paths or added or removed lines show a security surface, or where that is unknown, and on gives it to every PR; a blocking security finding is then challenged by delivery:security-challenge, and one it refutes on a cited file:line stops blocking but stays in the result. After a fix that took a blocking security finding, or whose own diff shows a security surface, a security re-check reads the fix\'s diff alone. Experimental --batch-review reviews a batch of PRs in one review instead of one per PR (cheaper, less independent; ignored for a batch with a risk label). Unlike dispatching an implementer by hand, the review phase cannot be skipped: it is a step in this script rather than something a model has to remember. Works in any repository — the constraints come from the project\'s own CLAUDE.md, not from this file. Stops before merging.',
   phases: [
-    { title: 'Triage', detail: 'only with --triage or --epic: delivery:triage reads points, labels and dependencies; with --pr and --security auto, it reads every PR\'s security gate facts in one dispatch' },
+    { title: 'Triage', detail: 'only with --triage or --epic: delivery:triage reads points, labels and dependencies; with --pr and --security auto (the default), it reads every PR\'s security gate facts in one dispatch' },
     { title: 'Implement', detail: 'delivery:code-issue takes each issue in the batch to a green PR' },
     { title: 'E2E tests', detail: 'only with --e2e, for a UI-labelled PR' },
-    { title: 'Security gate', detail: 'only with --security auto: delivery:triage on haiku reads each PR\'s changed paths, labels and diff keywords (with --pr, the one Triage read gives them for every PR); after a fix, with on or auto, it reads the fix\'s own diff' },
-    { title: 'Security review', detail: 'only with --security on, or auto when the PR has a security surface' },
+    { title: 'Security gate', detail: 'with --security auto, the default: delivery:triage on haiku reads each PR\'s changed paths, labels and diff keywords (with --pr, the one Triage read gives them for every PR); after a fix, with on or auto, it reads the fix\'s own diff' },
+    { title: 'Security review', detail: 'by default (auto) when the PR has a security surface or it is unknown, or every PR with --security on; never with --security off' },
     { title: 'Security challenge', detail: 'only when the security review returned a blocking finding: delivery:security-challenge tries to disprove each' },
     { title: 'Review', detail: 'delivery:code-review reads each PR independently, scoped to its risk' },
     { title: 'Fix', detail: 'only if review returned a blocking finding' },
@@ -664,10 +664,12 @@ if (smallEffortFlag) log(`Small-tier implementers run at ${SMALL_EFFORT} effort 
 // criterion is in docs/benchmarks.md.
 const BATCH_REVIEW = /(?:^|\s)--batch-review(?=\s|$)/.test(raw)
 if (BATCH_REVIEW) log('Cheap mode (--batch-review, EXPERIMENTAL): a batch of PRs with no risk label is reviewed once, not once per PR.')
-// --security on|off|auto (whole run, default off, UNMEASURED): with `on`, every PR gets one attack
-// pass from delivery:security-review before its review; with `auto`, only a PR with a security
-// surface does (routeSecurity). A missing or unknown value stops the
-// run, as --small-model does: a silent off would leave PRs unattacked that the caller meant to be.
+// --security on|off|auto (whole run, default auto since the measurement in docs/benchmarks.md,
+// "Security pass"): with `auto`, a PR with a security surface, or an unknown one, gets one attack
+// pass from delivery:security-review before its review (routeSecurity); with `on`, every PR does;
+// `off` is the full opt-out and dispatches exactly what a run before the pass existed did (the
+// verifier holds a snapshot of that). A missing or unknown value stops the run, as --small-model
+// does: a silent off would leave PRs unattacked that the caller meant to be.
 const SECURITY_MODES = ['on', 'off', 'auto']
 const securityFlag = /(?:^|\s)--security(?:=|\s+)(\S+)/.exec(raw)
 if (/(?:^|\s)--security(?=[\s=]|$)/.test(raw) && !(securityFlag && SECURITY_MODES.includes(securityFlag[1]))) {
@@ -676,14 +678,12 @@ if (/(?:^|\s)--security(?=[\s=]|$)/.test(raw) && !(securityFlag && SECURITY_MODE
       `(got ${securityFlag ? JSON.stringify(securityFlag[1]) : 'no value'}). Nothing was dispatched.`,
   )
 }
-const SECURITY = securityFlag ? securityFlag[1] : 'off'
-if (securityFlag) {
-  log(SECURITY === 'on'
-    ? 'Security review on (--security on, unmeasured): every PR gets one attack pass from delivery:security-review before its review.'
-    : SECURITY === 'auto'
-      ? 'Security review auto (--security auto, unmeasured): a read-only gate on haiku reads each PR\'s labels, paths and added or removed lines, and the PR gets the attack pass when they show a security surface, or when that is unknown.'
-      : 'Security review off (--security off).')
-}
+const SECURITY = securityFlag ? securityFlag[1] : 'auto'
+log(SECURITY === 'on'
+  ? 'Security review on (--security on): every PR gets one attack pass from delivery:security-review before its review.'
+  : SECURITY === 'auto'
+    ? `Security review auto (${securityFlag ? '--security auto' : 'the default; --security off turns it off'}): a read-only gate on haiku reads each PR\'s labels, paths and added or removed lines, and the PR gets the attack pass when they show a security surface, or when that is unknown.`
+    : 'Security review off (--security off).')
 // Whole-run switches added with the 630-run cost pass. Each is off by default, so a run without
 // it dispatches exactly what it did before.
 //   --pr          the numbers are pull requests that already exist: review, fix and re-review
@@ -762,7 +762,7 @@ if (!target && EPIC == null) {
   log(
     'No target given. Usage: /delivery:orchestrate <issue number> [more issue numbers] ' +
       '[; another batch] [--points N | --small] [--small-model sonnet|inherit|haiku] [--small-effort medium|high] ' +
-      '[--triage] [--per-issue] [--e2e] [--batch-review] [--security on|off|auto]  or  /delivery:orchestrate --pr <PR number>...  or  ' +
+      '[--triage] [--per-issue] [--e2e] [--batch-review] [--security auto|on|off (default auto)]  or  /delivery:orchestrate --pr <PR number>...  or  ' +
       '/delivery:orchestrate --epic <epic number>  or  ' +
         '/delivery:orchestrate <what you want done>',
   )
@@ -1779,7 +1779,7 @@ async function runLane(lane, isolated) {
       if (!got || got.added) { it.filesChanged = null; it.linesChanged = null }
     }
   }
-  // --security on: every PR's attack pass runs before any review, the batch review included.
+  // Unless --security is off, every PR's routed attack pass runs before any review, the batch review included.
   const secByPr = new Map()
   for (const it of withPr) secByPr.set(it.pr, SECURITY === 'off' ? SECURITY_SKIPPED : await securityFor(it, iso))
   const mode = reviewModeOf(withPr)

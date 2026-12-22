@@ -1,0 +1,175 @@
+{
+  "about": "The dispatches of an orchestrate run with --security off, which must equal a run from before the security pass existed. Checked by scripts/verify-plugin.mjs.",
+  "runs": {
+    "412 | clean": [
+      {
+        "label": "implement:412",
+        "sha256": "e3306fc43eff4049ad227a4899aca108bc2a47c4e4d1a30a47270e9178cd07ec"
+      },
+      {
+        "label": "review:412",
+        "sha256": "af50ad05f2692f40478ab0cda7431316736d71cb676538f8777d0d85bec7b279"
+      }
+    ],
+    "412 | blocking": [
+      {
+        "label": "implement:412",
+        "sha256": "e3306fc43eff4049ad227a4899aca108bc2a47c4e4d1a30a47270e9178cd07ec"
+      },
+      {
+        "label": "review:412",
+        "sha256": "af50ad05f2692f40478ab0cda7431316736d71cb676538f8777d0d85bec7b279"
+      },
+      {
+        "label": "fix:412",
+        "sha256": "c92f2dbe022ece48d9f4392572f88d152ef8841b95f73b03a484dab3247e9907"
+      },
+      {
+        "label": "rereview:412",
+        "sha256": "f814b4359d0413874ebdc3dab7b811bae61f162c44bc18f701b813135e397729"
+      }
+    ],
+    "412 --small | blocking": [
+      {
+        "label": "implement:412",
+        "sha256": "7c28a773ada2ed3c76563ad873c3a079677ea60daabe7cc408d075e6bc73a243"
+      },
+      {
+        "label": "review:412",
+        "sha256": "af50ad05f2692f40478ab0cda7431316736d71cb676538f8777d0d85bec7b279"
+      },
+      {
+        "label": "fix:412",
+        "sha256": "16486b1544c9edfec949018804f236e99ad50940ce00ee3004b8ae9b2d201007"
+      },
+      {
+        "label": "rereview:412",
+        "sha256": "f814b4359d0413874ebdc3dab7b811bae61f162c44bc18f701b813135e397729"
+      }
+    ],
+    "make the export honour a date range | clean": [
+      {
+        "label": "implement:task",
+        "sha256": "5a0c6c7ff8ea33be9ed93ab8635f09bf54ed6b76a8c3500d7659fdd6208ece3a"
+      },
+      {
+        "label": "review:900",
+        "sha256": "f7a99cc8714cad6048c236c7c7247e44e6fe594ac451be41e6f36338e1c69881"
+      }
+    ],
+    "--pr 88 | blocking": [
+      {
+        "label": "review:pr88",
+        "sha256": "6d0d4e675a4c2b106896ef0ed1fc130c1bec94ca22a6427b550272569908b8be"
+      },
+      {
+        "label": "fix:pr88",
+        "sha256": "44bd6b692d827d91d63479bae70a8409cbe557637b505a1d076cb9d17bd62e38"
+      },
+      {
+        "label": "rereview:pr88",
+        "sha256": "e22ba48c806c8ae6a2a49bfbb74eaaa89c40feaed5ea20be9fc10d5502525eeb"
+      }
+    ],
+    "--pr 88 89 | clean": [
+      {
+        "label": "review:pr88",
+        "sha256": "6d0d4e675a4c2b106896ef0ed1fc130c1bec94ca22a6427b550272569908b8be"
+      },
+      {
+        "label": "review:pr89",
+        "sha256": "eafa5571c6c1bc1d489abde6d841fae254acaeb77dd26d9afb6825a10b800f6a"
+      }
+    ],
+    "412 413 415 --batch-review | perPr": [
+      {
+        "label": "implement:412+413+415",
+        "sha256": "86e9d934b5d3043f47aa8864440dc8612e6011f587e9bbefd1470704d4e713f5"
+      },
+      {
+        "label": "review:batch:412+413+415",
+        "sha256": "570ed8375efb2f8db714482ce462cb164a184d1232abf6f12c038808cd213ef1"
+      }
+    ],
+    "412 413 --per-issue | blocking": [
+      {
+        "label": "implement:412",
+        "sha256": "e3306fc43eff4049ad227a4899aca108bc2a47c4e4d1a30a47270e9178cd07ec"
+      },
+      {
+        "label": "implement:413",
+        "sha256": "3bcc1cf0cdee4c2dfde5d62476dde6332f4d3ce153c7febc0733566cf57d873f"
+      },
+      {
+        "label": "review:412",
+        "sha256": "af50ad05f2692f40478ab0cda7431316736d71cb676538f8777d0d85bec7b279"
+      },
+      {
+        "label": "fix:412",
+        "sha256": "c92f2dbe022ece48d9f4392572f88d152ef8841b95f73b03a484dab3247e9907"
+      },
+      {
+        "label": "rereview:412",
+        "sha256": "f814b4359d0413874ebdc3dab7b811bae61f162c44bc18f701b813135e397729"
+      },
+      {
+        "label": "review:413",
+        "sha256": "7446ff08fe835a256cc9450b6e2b6bdcead00262721b025bdc56df5898c3020f"
+      },
+      {
+        "label": "fix:413",
+        "sha256": "e77c25d57674325ecb53f31c33444d69a70d9df0455e3c2cc08b2e144c1907a1"
+      },
+      {
+        "label": "rereview:413",
+        "sha256": "41901ab9ec9e7600e82d979a61e4bf7062008d5d6782311f25354841762cbc4f"
+      }
+    ],
+    "412 413 ; 500 | blocking": [
+      {
+        "label": "implement:412+413",
+        "sha256": "49d586167381e7349772ff902823d4f33efa0b1cc49e8608677cc106254878d8"
+      },
+      {
+        "label": "implement:500",
+        "sha256": "b3b6dfc2beb33b8c124a42de75f59bf8eb87abf0a6884d34157babfda1dc21f3"
+      },
+      {
+        "label": "review:412",
+        "sha256": "ded8bceea872f161b013e957d551876bed246215cea7bb1252d88bb0be62d472"
+      },
+      {
+        "label": "review:500",
+        "sha256": "99c1c88ffd50c598c4f444b7ea99a27651ad9a52112c21b863e1664404cedad2"
+      },
+      {
+        "label": "fix:412",
+        "sha256": "347b59980cc68aba71ecb62c2f03e83ba8a535d30259ef3754dbefcc95e8cb86"
+      },
+      {
+        "label": "fix:500",
+        "sha256": "0c2db6e0b67c2737b35d41f2cebd1cf1ec344e1ca112fa35554f5c27955feaa0"
+      },
+      {
+        "label": "rereview:412",
+        "sha256": "80c83560775677af42d828634ad9d108e4be6db9880613dc75edcd19e91696ad"
+      },
+      {
+        "label": "rereview:500",
+        "sha256": "f76d16dd012807920720be8c8a3fa1dc3777a3022c3eb5b6bf835a5f7d089c9b"
+      },
+      {
+        "label": "review:413",
+        "sha256": "de66b3c13dd89eb081d8fe77361cce2aa5517c72f9bcc479c0773501ecb9168d"
+      },
+      {
+        "label": "fix:413",
+        "sha256": "fa222bdbd46c7e3c6151bdd91ebdffa5e231662d3017795cb9d09d0cd8fa5d5e"
+      },
+      {
+        "label": "rereview:413",
+        "sha256": "069eff2f0682678a79a945ccb5cecb40ceaaf693a17f03bb20dcbfc3c1b8974a"
+      }
+    ]
+  }
+}

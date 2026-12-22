@@ -164,8 +164,9 @@ command on the same line.
 /delivery:orchestrate 412 413 --triage        read each issue's story points first, so size routing needs no hint; unmeasured
 /delivery:orchestrate 412 413 --per-issue     a fresh implementer per issue instead of one for the batch; unmeasured
 /delivery:orchestrate 412 --e2e               Playwright specs for a UI-labelled PR, before its review
-/delivery:orchestrate 412 --security on       an attack pass on each PR's diff before its review; opt-in (default off), unmeasured
-/delivery:orchestrate 412 --security auto     the same pass, only for a PR with a security surface; unknown means run
+/delivery:orchestrate 412 --security auto     the default: an attack pass on a PR's diff before its review, only for a PR with a security surface; unknown means run
+/delivery:orchestrate 412 --security on       the same pass on every PR, surface or not
+/delivery:orchestrate 412 --security off      the opt-out: no gate and no pass, the run exactly as before the pass existed
 /delivery:orchestrate make the audit filter honour a date range
                                               a description: the implementer files the issue first
 ```
@@ -202,7 +203,7 @@ stay on the PR as inline comments for you (`withheldFromFix` counts them). A fix
 light-review limit (5 files, 150 lines) is re-reviewed as new code, on the session model at
 `high`, instead of by a confirming pass.
 
-**Entry points and opt-in phases.**
+**Entry points, opt-in phases and the security pass.**
 
 - **`--pr 88 89`** takes pull requests that already exist through review, fix and re-review,
   with no implement phase: a PR an earlier run left blocking, or one a person opened. The
@@ -223,14 +224,16 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
 - **`--e2e`** dispatches `delivery:e2e-test` for each PR whose issue carries a UI label (`ui`,
   `ux`, `frontend`, `client`, `web` or `design` as a whole word), before the review, so the specs
   are reviewed with the change. A PR that gained specs takes the full review.
-- **`--security on`** (opt-in, default off) dispatches `delivery:security-review` for each PR
-  before its review, and before a `--batch-review` batch review. It attacks the diff and reports
+- **The security pass is on by default** (`--security auto`, below), made the default in 0.20.0 on
+  the measurement in [docs/benchmarks.md](docs/benchmarks.md#security-pass) ("Security pass").
+  **`--security off` is the opt-out**: no gate, no pass, no challenge and no re-check, and every
+  dispatch, prompt included, is byte for byte what a run made before the pass existed (the
+  verifier holds a snapshot of it). **`--security on`** dispatches `delivery:security-review` for
+  every PR, surface or not, before its review, and before a `--batch-review` batch review. It attacks the diff and reports
   only what the diff introduces, each finding with an exploit. Its findings join the review's,
   so a blocking security finding alone starts a fix, and the fix agent sees the exploit. A pass
   that returns nothing is logged as *NOT security-reviewed* and the review still runs.
-  `--security off` is the same as no flag. **Unmeasured**: it adds an agent per PR, and no eval
-  has yet shown what it finds that the review's own security step misses.
-- **`--security auto`** (opt-in, also unmeasured): the attack pass runs only for a PR with a security surface. The workflow decides it from facts
+- **`--security auto`** (the default): the attack pass runs only for a PR with a security surface. The workflow decides it from facts
   read by a gate of its own, never by the implementer whose diff the pass attacks: one
   `delivery:triage` dispatch per PR on Haiku at `low` effort (phase *Security gate*, label
   `gate:<issue>`) runs fixed commands only. They give the PR's changed paths, paged through the
@@ -255,8 +258,8 @@ of the haiku gate read alone
   Haiku at `low` effort (phase *Triage*, label `triage:prs`) gives every PR's facts at once, in
   place of a gate per PR. A PR it leaves out, or a read that returns nothing, is unknown, so its
   pass runs. Its tokens are the run's `triage.outputTokens`.
-  With `off` or `on` no gate is dispatched, and with any mode the implementer's prompt and schema are
-  the ones with no flag.
+  With `off` or `on` no gate is dispatched, and the implementer's prompt and schema are the same in
+  every mode.
 - **Who publishes the security findings.** The security agents write nothing to GitHub, so the
   code review publishes the security findings: its prompt lists each one (severity, location,
   summary, and `blocking`, `non-blocking` or `refuted: <evidence>`, never the exploit), and the
@@ -299,8 +302,8 @@ of the haiku gate read alone
 | Re-review | Sonnet; escalated to the session model at full scope if the first review was light and still blocked, or if the fix is over 5 files / 150 lines | `medium`, or `high` when escalated |
 | Triage (`--triage`, `--epic`) | Haiku | `low` |
 | E2E tests (`--e2e`) | The batch's implement model | The batch's implement effort |
-| Security gate (`--security auto`) | Haiku | `low` |
-| Security review (`--security on`) | The session model | `high` |
+| Security gate (`--security auto`, the default) | Haiku | `low` |
+| Security review (a PR with a security surface, or every PR with `--security on`) | The session model | `high` |
 | Security challenge (a blocking security finding) | Sonnet, whatever `--small-model` says | `high` |
 | Security re-check (after a fix, `--security on` or `auto`) | The session model; its gate on Haiku | `high`; the gate `low` |
 
@@ -643,10 +646,10 @@ its own.
 - **On the web:** `delivery:research`, `delivery:code-planner`, the implementer and
   `delivery:e2e-test` may use `WebFetch` (all but `delivery:e2e-test` also `WebSearch`), and the
   Tavily and Context7 MCP servers if you have them (below).
-- **Security pass (`--security on` only):** `delivery:security-review` reads each PR's diff and
+- **Security pass (on by default; never with `--security off`):** `delivery:security-review` reads the diff of each PR with a security surface (every PR with `--security on`) and
   the code around it with your `gh` login, and writes nothing: no review, comment or file. It
   never runs the project's code.
-- **Security gate (`--security auto` only):** `delivery:triage` reads each PR's changed files,
+- **Security gate (`--security auto`, the default):** `delivery:triage` reads each PR's changed files,
   labels and diff with your `gh` login, and writes nothing.
 - **Security challenge (a blocking security finding only):** `delivery:security-challenge` reads
   the PR's diff and the code each finding names, and writes nothing.
@@ -723,6 +726,31 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.20.0
+
+- **The security pass is on by default.** `/delivery:orchestrate` with no `--security` flag now
+  runs as `--security auto`: every PR is gated, and a PR with a security surface, or one whose
+  surface could not be read, gets the attack pass before its review (and the challenge and the
+  re-check where they apply). The decision rests on the measurement in
+  [docs/benchmarks.md](docs/benchmarks.md#security-pass) ("Security pass"), which holds the results
+  table, the Claude Code version, N and the date, and whether the criterion was met. This changes
+  the default behaviour of every run.
+- **What it costs on a PR with no security surface:** no attack, challenge or re-check. One
+  read-only `delivery:triage` dispatch on Haiku at `low` effort runs fixed `gh` commands for the
+  PR's paths, labels and diff keywords (`gate:<issue>`, recorded in `outputTokens.gate`), and after
+  a fix one more on the fix's diff (`fixgate:<issue>`). With `--pr`, one such read
+  (`triage:prs`) covers every PR of the run. The implement and fix prompts are unchanged: neither
+  agent is asked for any security fact.
+- **What it costs on a PR with a surface:** that gate, plus one attack pass on the session model at
+  `high` effort, a challenge on Sonnet at `high` effort when the attack returns a blocking finding,
+  and after a fix that took a blocking security finding or whose diff has a surface, a re-check.
+  The cost and turns per pass, per tier, are in the *cost per pass* and *turns per pass* columns of
+  the results table in docs/benchmarks.md. The result records each step in `outputTokens`.
+- **How to opt out:** `--security off`. It dispatches no gate, pass, challenge or re-check, and every
+  dispatch, prompt included, is byte for byte what a run made before the security pass existed;
+  the verifier holds a snapshot of that and fails if the opt-out stops being a full one.
+  `--security on` still gives the pass to every PR.
 
 ### What changed in 0.19.0
 

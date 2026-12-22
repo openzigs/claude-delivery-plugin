@@ -84,11 +84,13 @@ export async function renderReviewPrompts(src = workflowSource()) {
     if (!d) throw new Error(`the workflow dispatched no ${label}`)
     return d
   }
-  const light = pick(await renderWorkflow(src, '412', LIGHT_FACTS), 'review:412')
-  const full = pick(await renderWorkflow(src, '412', FULL_FACTS), 'review:412')
-  const perPrRun = await renderWorkflow(src, BATCH_ISSUES.join(' '), FULL_FACTS)
+  // The review scopes measure the code review alone, so they render with --security off: the
+  // default (auto) would put a security pass, and its narrowed Step 4, before every review.
+  const light = pick(await renderWorkflow(src, '412 --security off', LIGHT_FACTS), 'review:412')
+  const full = pick(await renderWorkflow(src, '412 --security off', FULL_FACTS), 'review:412')
+  const perPrRun = await renderWorkflow(src, `${BATCH_ISSUES.join(' ')} --security off`, FULL_FACTS)
   const perPr = BATCH_ISSUES.map((n) => pick(perPrRun, `review:${n}`))
-  const batch = pick(await renderWorkflow(src, `${BATCH_ISSUES.join(' ')} --batch-review`, FULL_FACTS), `review:batch:${BATCH_ISSUES.join('+')}`)
+  const batch = pick(await renderWorkflow(src, `${BATCH_ISSUES.join(' ')} --batch-review --security off`, FULL_FACTS), `review:batch:${BATCH_ISSUES.join('+')}`)
   if (!/Review scope: LIGHT/.test(light.prompt) || /Review scope: LIGHT/.test(full.prompt)) {
     throw new Error('the light route no longer carries the LIGHT scope text, or the full route does')
   }

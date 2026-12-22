@@ -27,7 +27,7 @@ If you want a phase to definitely happen, run the workflow.
 /delivery:orchestrate <issue...> --small-model sonnet|inherit|haiku  (the small tier's model, whole run)
 /delivery:orchestrate <issue...> --small-effort medium|high          (the small-tier implementer's effort, whole run; unmeasured)
 /delivery:orchestrate <issue> <issue> --batch-review   (experimental: one review per batch, whole run)
-/delivery:orchestrate <issue...> --security on|off|auto  (an attack pass per PR before its review, whole run; default off, unmeasured; auto: only where there is a security surface)
+/delivery:orchestrate <issue...> --security on|off|auto  (an attack pass per PR before its review, whole run; default auto: only where there is a security surface; on: every PR; off: none, the opt-out)
 /delivery:orchestrate <a description of what you want done>
 /delivery:orchestrate                                  (uses what you described in conversation)
 ```
@@ -37,8 +37,8 @@ If you want a phase to definitely happen, run the workflow.
 | Phase | Agent | Notes |
 |---|---|---|
 | Implement | `delivery:code-issue` | TDD, coverage, branch, PR, CI watch — for each issue in the batch, in order. Also reports each issue's story points and labels and each PR's diff size as structured output |
-| Security gate | `delivery:triage` | Only with `--security auto`: one read-only dispatch per PR on Haiku at `low` effort reads its changed paths, `changedFiles`, labels and diff keywords with fixed commands; the workflow routes the security review on them. With `--pr`, one read for the whole run gives every PR's facts instead (phase *Triage*, label `triage:prs`) |
-| Security review | `delivery:security-review` | Only with `--security on`: one attack pass per PR, before its review (and before a `--batch-review` batch review). Read-only. Its findings, each with an `exploit`, join the review's findings, so a blocking one alone starts a fix |
+| Security gate | `delivery:triage` | With `--security auto`, the default: one read-only dispatch per PR on Haiku at `low` effort reads its changed paths, `changedFiles`, labels and diff keywords with fixed commands; the workflow routes the security review on them. With `--pr`, one read for the whole run gives every PR's facts instead (phase *Triage*, label `triage:prs`) |
+| Security review | `delivery:security-review` | On by default for a PR with a security surface, or an unknown one; with `--security on` for every PR; never with `--security off`: one attack pass per PR, before its review (and before a `--batch-review` batch review). Read-only. Its findings, each with an `exploit`, join the review's findings, so a blocking one alone starts a fix |
 | Security challenge | `delivery:security-challenge` | Only when the security review returned a blocking finding: one read-only dispatch per PR on Sonnet at `high` effort tries to disprove each blocking finding from the code; one it refutes on a cited `file:line` stops blocking (below) |
 | Review | `delivery:code-review` | Independent read of each PR; publishes inline comments, and returns its findings as structured output with a `blocking` flag. **Light** or **full** scope depending on the change's risk (below) |
 | Fix | `delivery:code-issue` | Only if the review flagged a blocking finding. Returns structured output: each finding `changed` (with its test), each `declined` (with the reason), and whether the `gates` passed and the fix is pushed |
@@ -227,10 +227,21 @@ its `next` field.
 | `--triage` | The same Haiku dispatch for the issues you named: a batch whose every issue is ≤ 2 points is implemented on the small tier without `--points`; closed issues are left out; an open PR and an owner-only criterion are reported | An earlier sizing agent cost more than it saved. On 1,589 real PRs 56% had no points line and 97% of implementers ran on the session model, so it may pay now; a replay has to show it |
 | `--per-issue` | One implementer per issue of a batch, in turn, each told the branches of the earlier ones | A real implementer's context reaches a median 385k tokens by the end of one issue and every later turn re-reads it, so a shared context looks dearer than a fresh start. That is an inference from single-issue runs, not a comparison |
 | `--e2e` | `delivery:e2e-test` writes Playwright specs for each PR whose issue carries a UI label, before its review | It needs a Playwright setup in the project and adds an agent per UI PR |
-| `--security auto` | The same pass, only for a PR with a security surface (below); a skipped PR costs only the haiku gate read (`outputTokens.gate`) and has no `outputTokens.security` | Unmeasured, like `on`; the keyword and path lists are a starting set, not a measured one |
-| `--security on` | `delivery:security-review` attacks each PR's diff before its review, on the session model at `high` effort, and its findings join the review's in the fix loop. It reads the diff with `gh` and writes nothing. `--security off` is the same as no flag | Unmeasured: it adds an agent per PR, and no eval has yet shown what it finds that the review's own security step misses |
+| `--security on` | The security pass (below) on every PR, surface or not, rather than only where the gate finds a surface | It adds an attack per PR, on the session model at `high` effort, where most PRs have no surface |
 
-**How `--security auto` decides (opt-in).** The attack pass runs only for a PR with a security surface. The workflow decides it from facts
+**The security pass is on by default (`--security auto`).** `delivery:security-review` attacks the
+diff of each PR with a security surface before its review, on the session model at `high` effort,
+and its findings join the review's in the fix loop. It reads the diff with `gh` and writes
+nothing. It became the default in 0.20.0 on the measurement in
+[benchmarks.md](benchmarks.md#security-pass) ("Security pass"). A PR with no surface costs only the
+haiku gate read (`outputTokens.gate`) and has no `outputTokens.security`; the cost per pass on a PR
+with one is in that section's results table. **`--security off` is the opt-out**: no gate, pass,
+challenge or re-check, and every dispatch, prompt included, is byte for byte what a run made
+before the pass existed (the verifier holds a snapshot of it). The keyword and path lists are a
+starting set: a miss there is a PR the pass skips, so `--security on` is the choice when every PR
+must be attacked.
+
+**How `--security auto` decides (the default).** The attack pass runs only for a PR with a security surface. The workflow decides it from facts
 read by a gate of its own, never by the implementer whose diff the pass attacks: one
 `delivery:triage` dispatch per PR on Haiku at `low` effort (phase *Security gate*, label
 `gate:<issue>`) runs fixed commands only. They give the PR's changed
@@ -295,7 +306,7 @@ narrows its Step 4 only when all of these hold: the security pass returned, it r
 `coverage: diff`, and the narrowing replaces the OWASP category sweep with "report a security
 problem you notice in the other steps" while the protected and ignored path checks still apply.
 If the pass did not return, or its coverage was `partial`, the prompt says so and Step 4 runs in
-full. With no pass routed the review prompt is exactly the one without `--security`. A light
+full. With no pass routed the review prompt is exactly the one with `--security off`. A light
 review keeps its sentence that escalates to the full procedure. With `--batch-review` each PR's
 section sits under its own number and is narrowed on its own. This saving is unmeasured.
 
@@ -474,8 +485,8 @@ example of this — it can dispatch `delivery:code-issue` and `delivery:code-rev
 | `delivery:e2e-test` | There is user-visible behaviour to lock down | Playwright specs; MCP optional, CLI fallback |
 | `delivery:ui-vision` | "Walk through the UI", "reproduce this visually" | **Requires the Playwright MCP server.** Writes no tests |
 | `delivery:land` | Never directly: `/delivery:land` dispatches it, one PR at a time | Writes only what a merge from the base requires. Never force-pushes, bypasses a check, or deletes a branch; merges only in Merge mode |
-| `delivery:triage` | Never directly: `/delivery:orchestrate --triage`, `--epic` or `--security auto` dispatches it | Holds `Bash` only. Reports issue facts, and a PR's security gate facts, as written; estimates and changes nothing. Runs on Haiku at low effort |
-| `delivery:security-review` | Never directly: `/delivery:orchestrate --security on` or `auto` dispatches it | Read-only: `disallowedTools: Write, Edit`; never runs the project's code, tests or installers, never publishes. Reports only what the diff introduces, each finding with an exploit |
+| `delivery:triage` | Never directly: `/delivery:orchestrate --triage` or `--epic` dispatches it, and so does every run's security gate unless `--security` is `off` or `on` | Holds `Bash` only. Reports issue facts, and a PR's security gate facts, as written; estimates and changes nothing. Runs on Haiku at low effort |
+| `delivery:security-review` | Never directly: `/delivery:orchestrate` dispatches it by default (`auto`) or with `--security on` | Read-only: `disallowedTools: Write, Edit`; never runs the project's code, tests or installers, never publishes. Reports only what the diff introduces, each finding with an exploit |
 | `delivery:security-challenge` | Never directly: `/delivery:orchestrate` dispatches it when the attack pass returns a blocking finding | Read-only, with the same rules. Gets each finding's location, severity, category and summary, never the reasoning; refutes only on a cited `file:line` |
 
 Two design decisions worth understanding:
