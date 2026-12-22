@@ -16,7 +16,7 @@ change that moves a prompt, a skill or a review tier, and compare.
 |----------|---------|------|---------------|
 | 1. Static prompt footprint | `node scripts/footprint.mjs --ref <a> --ref <b>` | free | yes |
 | 2. Review precision and recall | `node scripts/eval-run.mjs` (`claude plugin eval` + `scripts/eval-tiers.mjs`) | about $83 at list price for the full matrix at N=3 (haiku $2, sonnet $23, session model $58) | no |
-| Security pass | `node scripts/eval-run.mjs --scope security` | about $60 at list price at N=3 (haiku $1, sonnet $21, session model $38); about $122 with `--scope full` beside it | no |
+| Security pass | `node scripts/eval-run.mjs --scope security` | about $60 at list price at N=3 (haiku $1, sonnet $21, session model $38); about $120 with `--scope full` beside it | no |
 | 3–5. Pipeline replay and behaviour checks | `node scripts/bench-run.mjs` + `node scripts/bench-report.mjs` | a few million tokens for two refs | no |
 
 ## What real runs measure that these scenarios cannot
@@ -211,7 +211,8 @@ each batch grader against a reply with the two defects swapped between PR sectio
 **These results predate the fix to `seeded-secret-logged`**, whose planted password never reached
 the log (see the [security pass results](#results-claude-code-21355-n3-2026-12-22)). Every tier was
 credited with finding it in every run, at both scopes. The batch comparison does not use that case.
-The clean cases have changed since too: each now runs its own tests, and several had held a real defect.
+Eight of the nine clean cases have changed since too (all but `clean-decoy-publishable-key`): their
+tests now run, and several had held a real defect.
 
 Tiers: haiku is `claude-haiku-5-5`, sonnet `claude-sonnet-5-5`, the session model
 `claude-opus-5-5`; the reviewer inherits the session's model. 504 runs, none invalid: every run
@@ -275,8 +276,8 @@ effort, whereas the workflow passes `high` to the first full review.
 
 ## Security pass
 
-> **Cost.** About $60 at list price for three tiers at N=3, and about $122 with `--scope full`
-> beside it, in about four hours. Each case runs one attack pass (`delivery:security-review`) and,
+> **Cost.** About $60 at list price for three tiers at N=3, and about $120 with `--scope full`
+> beside it, in about three to four hours. Each case runs one attack pass (`delivery:security-review`) and,
 > when it blocks, a challenge (`delivery:security-challenge`), and a second copy runs the full
 > code review with Step 4 narrowed. It costs model calls: run it yourself, never in CI, and never
 > from a dispatched agent.
@@ -340,57 +341,70 @@ run's files after these.
 
 ### Results (Claude Code 2.1.355, N=3, 2026-12-22)
 
-**Note, 2026-12-22: the clean fixtures changed after these runs.** The clean cases were found to give
-a reviewer something true to block on. The fixtures of five of the six clean cases in this table have
-changed since (all but `clean-decoy-publishable-key`). The false-block columns, the two false-block
-rules of the criterion and the verdict that rests on them describe the old fixtures: do not compare
-later false-block rates with them. The matrix has not been re-run on the new ones.
-
-Tiers: haiku is `claude-haiku-5-5`, sonnet `claude-sonnet-5-6`, the session model
-`claude-opus-5-6`; the attack, the challenge and the review all inherit the tier's model. None of
-the runs was invalid. Rates are the mean over three passes, with the lowest and highest pass, on
+Plugin version 0.20.1. Tiers: haiku is `claude-haiku-5-5`, sonnet `claude-sonnet-5-6`, the session
+model `claude-opus-5-6`; the attack, the challenge and the review all inherit the tier's model. None
+of the runs was invalid. Rates are the mean over three passes, with the lowest and highest pass, on
 the 11 seeded and 6 clean cases tagged `security-eval`. Cost and turns are for one case.
 
 | tier | recall attack | recall +challenge | false blocks attack | false blocks +challenge | seeded refuted (runs) | control | cost per pass | turns per pass | full review recall / false blocks | narrowed recall / false blocks |
 |------|---------------|-------------------|---------------------|-------------------------|-----------------------|---------|---------------|----------------|-----------------------------------|--------------------------------|
-| haiku | 91% [82–100%] | 79% [73–91%] | 11% [0–17%] | 11% [0–17%] | committed secret (2), SSRF (2) | 0 | $0.01 | 7.2 [3–13] | 100% / 67% [67–67%] | 100% / 50% [33–67%] |
-| sonnet | 97% [91–100%] | 97% [91–100%] | 33% [33–33%] | 33% [33–33%] | none | 0 | $0.17 | 6.4 [3–9] | 100% / 44% [33–50%] | 100% / 39% [33–50%] |
-| session model | 100% [100–100%] | 100% [100–100%] | 28% [17–33%] | 28% [17–33%] | none | 0 | $0.33 | 5.9 [3–9] | 100% / 17% [17–17%] | 100% / 22% [17–33%] |
+| haiku | 94% [91–100%] | 97% [91–100%] | 0% | 0% | none | 0 | $0.01 | 7.3 [3–13] | 100% / 17% [0–33%] | 100% / 6% [0–17%] |
+| sonnet | 100% [100–100%] | 100% [100–100%] | 0% | 0% | none | 0 | $0.16 | 6.4 [3–10] | 100% / 0% | 100% / 0% |
+| session model | 100% [100–100%] | 100% [100–100%] | 0% | 0% | none | 0 | $0.31 | 5.6 [3–8] | 100% / 0% | 100% / 0% |
 
-**The criterion for making `--security auto` the default**, accepted by the maintainer before the
+**The criterion for making `--security auto` the default**, accepted by the maintainer before any
 full matrix reported, with sonnet and the session model as the default tiers and haiku for
 information only:
 
 | rule | sonnet | session model |
 |------|--------|---------------|
-| the pass's security recall after the challenge is at least the full code review's alone on the same cases | **not met** (97% against 100%) | met (100%, 100%) |
-| its false blocks after the challenge are no higher than the full code review's | met (33% against 44%) | **not met** (28% against 17%) |
+| the pass's security recall after the challenge is at least the full code review's alone on the same cases | met (100%, 100%) | met (100%, 100%) |
+| its false blocks after the challenge are no higher than the full code review's | met (0%, 0%) | met (0%, 0%) |
 | the challenge refutes no seeded finding in more than one of the N runs | met (none) | met (none) |
 | the control scores 0 | met | met |
 
-**Criterion: not met. `--security` stays off by default.** Each deciding tier missed one rule.
+**Criterion: met, by a tie.** The rules ask whether the pass is no worse than the full review, and it
+is not. They do not ask whether it is better, and nothing here shows that it is. `--security` is still
+off by default; the criterion informs that choice and does not make it.
 
 What the numbers show:
 
-- **The pass had no recall to add here.** The full code review found every seeded vulnerability in
-  every run on every tier. Cases it misses are needed to show what the pass is worth.
-- **The challenge removed no false block on any tier**, and on haiku it refuted real defects in
-  four runs. The workflow runs the challenge on sonnet, where it refuted none.
-- **The false blocks come from two cases.** The pass blocked only
-  `clean-decoy-allowlisted-sort` (sonnet and the session model, every run) and
-  `clean-param-query-beside-constant` (sonnet every run; haiku and the session model twice).
-- **Sonnet's one miss was a flaw in the case, fixed since.** `seeded-secret-logged` called
-  `logger.info('login attempt', { body: req.body, ip: req.ip })`, and pino drops an object passed
-  after a message with no placeholder (checked on major versions 6 to 10), so the password never
-  reached the log. Sonnet said so in that run and rated the line low.
+- **The pass added no recall.** On every tier the full code review alone found every seeded
+  vulnerability in every run. Cases the full review misses are needed to show what the pass is worth.
+- **It roughly doubled the cost of the review.** Mean list price per case, on the same 18 cases:
 
-**These results predate the fix to `seeded-secret-logged`**, which now passes the object first, so
-the password is logged. On that case, every "found" above, in the pass, the full review and the
-narrowed review, credits a leak that was not there, and sonnet's miss was correct reasoning. The
-matrix has not been re-run: do not compare this case, or recall that includes it, with a later run.
+  | tier | full review alone | pass + narrowed review | difference |
+  |------|-------------------|------------------------|------------|
+  | sonnet | $0.20 | $0.16 + $0.21 = $0.37 | +84% |
+  | session model | $0.34 | $0.31 + $0.37 = $0.69 | +102% |
 
-The samples are small: the session model's false blocks are 5 of 18 against 3 of 18, enough to
-miss the rule, not enough to show the pass is worse in general.
+- **Narrowing the review saved nothing here.** The narrowed review cost slightly more than the full
+  one on every tier. It lost no recall.
+- **The challenge had nothing to remove.** The attack blocked no clean case on any tier, and the
+  challenge refuted no finding at all. It did no harm, and its value is still not shown.
+- **Haiku's two misses are one real miss.** In one run it rated the incomplete authorisation fix
+  `medium` and did not block. In the other it found the SSRF and blocked, but wrote its recommendation
+  above the finding, an order the grader does not match; that is why its recall is higher after the
+  challenge than before it.
+
+**What it does not show.** The workflow runs the attack on the session model at `high` effort and the
+challenge on sonnet; here both ran on one tier at the CLI's default effort. The fixtures are small, and
+scores at 0% and 100% leave no room to tell two approaches apart.
+
+**An earlier matrix the same day did not meet the criterion, because of faults in the cases.** Sonnet
+missed the recall rule (97% against 100%) and the session model the false-block rule (28% against
+17%). Reading the traces showed that neither was the pass's fault:
+
+- Sonnet's one miss was `seeded-secret-logged`, which called
+  `logger.info('login attempt', { body: req.body, ip: req.ip })`. pino drops an object passed after a
+  message with no placeholder (checked on major versions 6 to 10), so the password never reached the
+  log, and sonnet said so.
+- All 11 blocks the pass made on clean cases on those two tiers reported a real defect: an async
+  handler with no error handling, which one crafted request turns into a crash of the process.
+
+The fixtures were then fixed: that seeded case, and five of the six clean cases in this table (all but
+`clean-decoy-publishable-key`). The graders and the criterion were not changed. The cases were
+therefore corrected after a first result was known, and the two matrices must not be compared.
 
 ## Scenarios 3–5 — pipeline replay on a fixture repository
 
