@@ -118,6 +118,12 @@ const SECURITY_COUNTED = [['Security review', 'security'], ['Security re-check',
 
 function orchestrateRows(data) {
   const rows = []
+  // One Triage dispatch for the whole run (--triage, --epic, or --pr with --security auto), before
+  // any batch, so it belongs to no batch. Its model and effort are not recorded in the result.
+  if (data.triage !== null && typeof data.triage === 'object' && 'outputTokens' in data.triage) {
+    rows.push({ batch: NA, issue: NA, pr: NA, phase: 'Triage', outputTokens: cell(data.triage, 'outputTokens', isNum),
+      effort: NA, model: NA, findings: NA, reviewDidNotReturn: false })
+  }
   data.batches.forEach((b, i) => {
     const batch = i + 1
     const prs = Array.isArray(b?.prs) ? b.prs : []
@@ -309,17 +315,18 @@ export function render(report, opts = {}) {
   for (const run of report.runs) {
     out.push(`== ${run.id} (${run.workflow}) ==`)
     if (run.concurrent) {
-      const n = new Set(run.rows.map((r) => r.batch)).size
+      const n = new Set(run.rows.filter((r) => r.batch !== NA).map((r) => r.batch)).size
       out.push(`CONCURRENT (${n} batches): token deltas include the other batches' spend`)
     }
     if (run.cheapMode) out.push('cheap mode: one review per batch (--batch-review); a batch with a risk label was still reviewed per PR')
     if (run.workflow === 'orchestrate') {
       const ref = (v, p) => (v === NA ? '-' : Array.isArray(v) ? v.map((n) => `${p}${n}`).join(',') : v === null ? '-' : `${p}${v}`)
       out.push(table(['batch', 'issue', 'pr', 'phase', 'outputTokens', 'effort', 'model', 'findings', 'note'],
-        run.rows.map((r) => [String(r.batch), ref(r.issue, '#'), ref(r.pr, '#'), r.phase, fmtNum(r.outputTokens),
+        run.rows.map((r) => [r.batch === NA ? '-' : String(r.batch), ref(r.issue, '#'), ref(r.pr, '#'), r.phase, fmtNum(r.outputTokens),
           fmtCell(r.effort), fmtCell(r.model), fmtCell(r.findings),
+          // A batch with no recorded effort reason (a result from before it was) prints none, not "effort: n/a".
           [r.reviewDidNotReturn ? 'REVIEW DID NOT RETURN' : '', r.securityDidNotReturn ? `${r.phase.toUpperCase()} DID NOT RETURN` : '', isNum(r.suppressed) && r.suppressed ? `${r.suppressed} suppressed` : '',
-            r.inBatch ? 'in batch review' : '', isStr(r.effortWhy) ? `effort: ${r.effortWhy}` : '']
+            r.inBatch ? 'in batch review' : '', isStr(r.effortWhy) && r.effortWhy && r.effortWhy !== NA ? `effort: ${r.effortWhy}` : '']
             .filter(Boolean).join('; ')])))
     } else {
       out.push(table(['phase', 'outputTokens', 'effort', 'model', 'findings'],

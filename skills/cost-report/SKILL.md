@@ -91,5 +91,7 @@ After the block, add at most two sentences, and only from what the output itself
   (or `SECURITY RE-CHECK DID NOT RETURN`) means the pass was routed and returned nothing: that PR
   was not security-checked, its findings are `n/a`, and the `findings security` and
   `findings recheck` totals leave it out.
+- A `Triage` row with batch `-` is the run's one triage dispatch (`--triage`, `--epic`, or `--pr`
+  with `--security auto`), before any batch; it counts in the run's total.
 
 Do not recompute, re-total or reinterpret a figure.
