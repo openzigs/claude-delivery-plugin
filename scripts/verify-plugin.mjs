@@ -2192,10 +2192,18 @@ for (const file of workflowFiles) {
       const stale = STALE.exec(t)
       check(!stale && t.includes(`](${link})`) && /tied\s+with\s+the\s+full\s+code\s+review/.test(t) && /100%\s+recall,\s+no\s+false\s+blocks/.test(t) && /roughly\s+double\s+the\s+review\s+cost/.test(t),
         `${name} says what the security eval found, links to it, and no longer calls the pass unmeasured`, stale?.[0])
-      check(/keyword\s+and\s+path\s+lists\s+are\s+unmeasured\s+on\s+real\s+PRs/.test(t) && /The\s+re-check\s+is\s+unmeasured/.test(t) && /challenge's\s+value\s+is\s+unmeasured/.test(t)
-        && ['--triage', '--per-issue', '--small-effort'].every((f) => t.includes(f)) && /unmeasured/i.test(t),
+      check(/keyword\s+and\s+path\s+lists\s+are\s+unmeasured\s+on\s+real\s+PRs/.test(t) && /The\s+re-check\s+is\s+unmeasured/.test(t) && /challenge's\s+value\s+is\s+unmeasured/.test(t),
       `${name} still calls the auto gate's lists, the re-check and the challenge's value unmeasured`)
     }
+    // Each other flag is called unmeasured where it is described, not merely somewhere on the page.
+    const bullet = (flag) => new RegExp(`^- \\*\\*\`${flag}\`\\*\\*(?:(?!\\n- |\\n\\n)[\\s\\S])*`, 'm').exec(live)?.[0] ?? ''
+    for (const [what, ok] of [
+      ['README.md, --triage in the flag list', /orchestrate[^\n]*--triage [^\n]*unmeasured/.test(live)], ['README.md, --triage explained', /\*\*Unmeasured\*\*/.test(bullet('--triage'))],
+      ['README.md, --per-issue in the flag list', /orchestrate[^\n]*--per-issue [^\n]*unmeasured/.test(live)], ['README.md, --per-issue explained', /\*\*Unmeasured\*\*/.test(bullet('--per-issue'))],
+      ['README.md, --small-effort in the flag list', /--small-effort medium\n[^\n]*unmeasured/.test(live)], ['README.md, --small-effort explained', /`medium` is \*\*unmeasured\*\*/.test(live)],
+      ['docs/usage.md, --triage, --per-issue and --e2e', /`--triage`, `--per-issue` and `--e2e` are unmeasured/.test(usage)],
+      ['docs/usage.md, --small-effort in the flag list', /--small-effort medium\|high [^\n]*unmeasured/.test(usage)], ['docs/usage.md, --small-effort explained', /`--small-effort medium` drops[\s\S]{0,120}it is unmeasured/.test(usage)],
+    ]) check(ok, `${what}: still called unmeasured`)
     const staleSrc = /--security[^\n]{0,60}unmeasured|unmeasured[^.\n]{0,40}--security/i.exec(src)
     const unmeasuredFlags = (/Opt-in and unmeasured:([\s\S]*?)\. Opt-in and measured:/.exec(meta.whenToUse) || [])[1] || ''
     check(!staleSrc && ['--triage', '--per-issue', '--e2e'].every((f) => unmeasuredFlags.includes(f)) && !unmeasuredFlags.includes('--security')
@@ -2304,7 +2312,10 @@ for (const file of workflowFiles) {
       ['src/a.js:10:5', 'src/a.js:10 is fine'], ['src/a.js:10 (login handler)', 'src/a.js:10 is fine'], ['handler in src/a.js:10', 'app/src/a.js:10 is fine'],
       // No line that can be read: the whole file is the finding's own location.
       ['src/a.js', 'src/a.js:4 is fine'], ['`src/a.js`', 'a.js:4 is fine'], ['src/a.js (login handler)', 'src/a.js:4 is fine'], ['Dockerfile', 'Dockerfile:3 is fine'], ['src/a.js, lines 10 to 20', 'src/a.js:15 is fine'],
-      ['src/a.js:10, around 20', 'src/a.js:20 is fine'], ['src/a.js:10 src/b.js:20', 'src/a.js:10 is fine'], ['src/a.js:10 src/b.js', 'src/b.js:4 is fine'], ['src/a.js -> src/b.js:20', 'src/a.js:4 is fine']]) {
+      ['src/a.js:10, around 20', 'src/a.js:20 is fine'], ['src/a.js:10 src/b.js:20', 'src/a.js:10 is fine'], ['src/a.js:10 src/b.js', 'src/b.js:4 is fine'], ['src/a.js -> src/b.js:20', 'src/a.js:4 is fine'],
+      // Words after the line can widen it, so the line is not trusted; a backtick separates words.
+      ['src/a.js:10 onwards', 'src/a.js:15 is fine'], ['src/a.js:10 to EOF', 'src/a.js:15 is fine'], ['src/a.js:10 through the end', 'src/a.js:15 is fine'], ['src/a.js:10 (to 20)', 'src/a.js:15 is fine'],
+      ['src/a.js:10 in Dockerfile', 'Dockerfile:3 is fine'], ['in`src/a.js:10`', 'src/a.js:10 is fine'], ['src/a.js:`10`', 'src/a.js:10 is fine']]) {
       r = await run({ argv: '412 --security on', review: stub([{ ...B1, location }], { verdicts: [v(1, 'refuted', evidence)] }) })
       check(pr0(r).security.findings[0].blocking === true && !pr0(r).security.findings[0].refuted && fixOf(r)?.prompt.includes('CH-ONE'),
         `a finding at ${location} is not refuted by "${evidence}": that cites its own location`, `${location} / "${evidence}": ` + JSON.stringify(pr0(r).security.findings[0]))
@@ -2316,7 +2327,7 @@ for (const file of workflowFiles) {
       ['src/my file.js:10', 'src/my file.js:4 escapes q'], ['src/naïve.js:10', 'src/naïve.js:4 escapes q'], ['app/[id]/page.tsx:10', 'src/page.tsx:10 escapes q'],
       ['src/a.js:10, 20', 'src/a.js:15 escapes q'], ['src/a.js:10; src/b.js:20', 'src/b.js:10 escapes q'], ['`src/a.js:10`', 'src/a.js:4 escapes q'], ['src/a.js:L10', 'src/a.js:4 escapes q'],
       ['src/a.js#L10-L20', 'src/a.js:4 escapes q'], ['src/a.js:10:5', 'src/a.js:4 escapes q'], ['app/routes/files.$.tsx:10', 'app/routes/files.$.tsx:4 escapes q'], ['src/a.js:10', 'src/c++/db.js:22 binds q'],
-      ['src/a.js:10 (login handler)', 'src/a.js:4 escapes q'], ['src/a.js', 'src/b.js:4 escapes q'], ['src/a.js', 'src/data.js:4 escapes q'],
+      ['src/a.js:10 (login handler)', 'src/a.js:4 escapes q'], ['src/a.js:`10`', 'src/a.js:4 escapes q'], ['src/a.js', 'src/b.js:4 escapes q'], ['src/a.js', 'src/data.js:4 escapes q'],
       // A location that names no file has nothing to echo.
       ['general', 'src/a.js:4 escapes q'], ['', 'src/a.js:4 escapes q']]) {
       r = await run({ argv: '412 --security on', review: stub([{ ...B1, location }], { verdicts: [v(1, 'refuted', evidence)] }) })

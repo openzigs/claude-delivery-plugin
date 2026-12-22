@@ -327,7 +327,7 @@ port (`127.0.0.1:8080`) is not one. A bare host and port shaped like a file name
 does not. The own location is matched by path suffix and overlapping lines: for a finding at
 `src/a.js:10-20`, neither `a.js:10` nor `src/a.js:15` refutes it. A location that lists lines or
 files, is in backticks, or writes the line as `L10` is read the same way. If it has no line that can
-be read, the whole file is the own location, so only a citation of another file refutes the finding:
+be read, or has words after the line that may widen it (`src/a.js:10 onwards`), the whole file is the own location, so only a citation of another file refutes the finding:
 a guard in the same file then cannot, which errs towards blocking. A refuted finding becomes
 `blocking: false`, `refuted: true`, with the evidence as `refutation`; it is never sent to the fix, whatever its
 severity, and it stays in `security.findings`, so it is still visible. `stands`, `unsure`, a

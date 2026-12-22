@@ -753,7 +753,8 @@ while running different code, and nobody can tell which copy produced a result.
 - **More echoes of a finding's own location no longer refute it.** The security challenge's evidence
   is recognised as the finding's own location when the path has a `+`, a `$`, a space or a non-ASCII
   letter (`src/routes/+page.svelte:10`), and when the location is a list of lines or files, is in
-  backticks, or writes the line as `L10`. A guard at another line of such a file still refutes.
+  backticks, or writes the line as `L10`. A guard at another line of such a file still refutes. Words
+  after the line that may widen it (`src/a.js:10 onwards`) leave it with no readable line.
 - **A finding with no readable line is located at its whole file.** Only a citation of another file
   refutes it, so a guard in the same file cannot. This errs towards blocking.
 - **`--security` is no longer called unmeasured.** On Sonnet and the session model the pass tied

@@ -1185,15 +1185,17 @@ const CHALLENGE_SCHEMA = {
 const CITES_FILE_LINE = /(?<![\w@.+$/:-])((?:[\w@.+$-]+\/)*[\w@+$-][\w@.+$-]*\.[A-Za-z][\w+$-]*|(?:[\w@.+$-]+\/)+[\w@.+$-]+|[A-Z][a-z]+file):(\d+)(?!\d|\.\d)(?:[-–](\d+))?/g
 const place = (path, a, b = a) => ({ path: path.replace(/^\.\//, ''), from: Math.min(a, b), to: Math.max(a, b) })
 // The finding's own location, as every place it names. It is written by a model, so backticks, an L
-// before the line, a column, a list of lines or files, and words after the line are all read. If any
-// part has no line that can be read, every file in it counts as a whole: that errs towards blocking,
-// and a guard in the same file then cannot refute the finding. A location that names no file
-// ("general") matches no cited one, so any citation is of another place. Each path is every run of path characters
-// in the part, so a name with a space yields the same tail CITES_FILE_LINE reads.
-const OWN_PART = /^(?:([^:#]+)[:#])?L?(\d+)(?:\s*[-–]\s*L?(\d+))?(?::\d+)?(?:\s[^\d./]*)?$/
+// before the line, a column, a list of lines or files, and a note in brackets after the line are all
+// read. Any other words after the line may widen it ("10 onwards", "10 to EOF"), so they are not
+// guessed at: the part then has no line that can be read. If any part has none, every file in it
+// counts as a whole: that errs towards blocking, and a guard in the same file then cannot refute the
+// finding. A location that names no file ("general") matches no cited one, so any citation is of
+// another place. Each path is every run of path characters in the part, so a name with a space
+// yields the same tail CITES_FILE_LINE reads.
+const OWN_PART = /^(?:([^:#]+)[:#]\s*)?L?(\d+)(?:\s*[-–]\s*L?(\d+))?(?::\d+)?(?:\s+\([^\d./()]*\))?$/
 const pathRuns = (text) => text.match(/[\w@.+$/-]*[\w@+$-]/g) ?? []
 const ownPlaces = (location) => {
-  const text = String(location ?? '').replace(/`/g, '')
+  const text = String(location ?? '').replace(/`/g, ' ')
   const places = []
   let paths = []
   for (const part of text.split(/[,;→]|->|\s(?:and|&)\s/)) {
