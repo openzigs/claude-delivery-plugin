@@ -43,7 +43,8 @@
 //  12. scripts/check-commit-identity.mjs fails a commit range whose author, committer,
 //      trailers or message carry an (invented) private term, naming only the SHA and the
 //      field, passes a clean one, falls back to 50 commits, and skips or fails with no list;
-//      verify.yml hands its secret to that one step
+//      it reads the pull request's title too; verify.yml hands its secret to that one step,
+//      and its triggers and the keys of the file, the job and the step are the expected ones
 //
 // It exists because every one of those failures is silent at runtime.
 import { readFileSync, readdirSync, existsSync, statSync, rmSync, mkdirSync, mkdtempSync, symlinkSync, copyFileSync, cpSync, realpathSync, writeFileSync } from 'node:fs'
@@ -4217,7 +4218,7 @@ console.log('\n== scripts/check-commit-identity.mjs ==')
   const TERMS = '# invented terms\nacme-corp\n\nzq\n'
   const ZERO = '0'.repeat(40), UNKNOWN = '1234567890abcdef1234567890abcdef12345678'
   const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
-  for (const k of ['PRIVATE_TERMS', 'PRIVATE_TERMS_FILE', 'REQUIRE_PRIVATE_TERMS', 'GITHUB_ACTIONS']) delete gitEnv[k]
+  for (const k of ['PRIVATE_TERMS', 'PRIVATE_TERMS_FILE', 'REQUIRE_PRIVATE_TERMS', 'GITHUB_ACTIONS', 'GITHUB_EVENT_PATH', 'GITHUB_EVENT_NAME']) delete gitEnv[k]
   const dirs = []
   const repo = () => {
     const dir = mkdtempSync(join(tmpdir(), 'commit-identity-'))
@@ -4226,11 +4227,12 @@ console.log('\n== scripts/check-commit-identity.mjs ==')
     return dir
   }
   const clean = { GIT_AUTHOR_NAME: 'Ada Rider', GIT_AUTHOR_EMAIL: 'ada@example.com', GIT_COMMITTER_NAME: 'Ada Rider', GIT_COMMITTER_EMAIL: 'ada@example.com' }
+  // The message goes in on stdin: Linux caps one argument at 128 KB, and a case below is longer.
   const commit = (dir, message, id = {}) =>
-    spawnSync('git', ['commit', '-q', '--allow-empty', '-m', message], { cwd: dir, env: { ...gitEnv, ...clean, ...id } })
+    spawnSync('git', ['commit', '-q', '--allow-empty', '-F', '-'], { cwd: dir, input: message, env: { ...gitEnv, ...clean, ...id } })
   const sha = (dir, rev = 'HEAD') => spawnSync('git', ['rev-parse', rev], { cwd: dir, encoding: 'utf8', env: gitEnv }).stdout.trim()
   const run = (dir, args, env = { PRIVATE_TERMS: TERMS }) => {
-    const r = spawnSync(process.execPath, [CHECK, ...args], { cwd: dir, encoding: 'utf8', env: { ...gitEnv, ...env } })
+    const r = spawnSync(process.execPath, [CHECK, ...args], { cwd: dir, encoding: 'utf8', timeout: 10000, env: { ...gitEnv, ...env } })
     return { status: r.status, out: `${r.stdout}${r.stderr}` }
   }
   const noLeak = (out) => !/acme|corp|(^|[^a-z0-9])zq([^a-z0-9]|$)/i.test(out)
@@ -4263,7 +4265,7 @@ console.log('\n== scripts/check-commit-identity.mjs ==')
       c(hit(run(d, ['--base', b, '--head', 'HEAD']), `${sha(d)}  committer email`), 'a long term matches inside a fused hostname')
       ;[d, b] = one('fix: the zqHost probe')
       c(hit(run(d, ['--base', b, '--head', 'HEAD']), `${sha(d)}  commit message`), 'a short term matches a camelCase token')
-      for (const [term, text] of [['=AcmeCo', 'acmeco'], ['=acmeco', 'AcmeCo'], ['=AcmeCo', 'acme-co'], ['ZqX', 'zqx'], ['zqx', 'ZqX'], ['zq', 'ZQhost'], ['ZQ', 'buildZQhost']]) {
+      for (const [term, text] of [['=AcmeCo', 'acmeco'], ['=acmeco', 'AcmeCo'], ['=AcmeCo', 'acme-co'], ['ZqX', 'zqx'], ['zqx', 'ZqX'], ['zq', 'ZQhost'], ['zq', 'ZQHost'], ['ZQ', 'buildZQhost']]) {
         ;[d, b] = one(`fix: the ${text} probe`)
         const r = run(d, ['--base', b, '--head', 'HEAD'], { PRIVATE_TERMS: term })
         c(r.status === 1 && r.out.includes(`${sha(d)}  commit message`) && !r.out.includes(text), `the token term ${term} matches ${text}, whatever the case`)
@@ -4318,6 +4320,45 @@ console.log('\n== scripts/check-commit-identity.mjs ==')
       c(r.status === 1 && r.out.includes('has no terms'), 'a list of only comments fails')
     }
     {
+      // A term with no ASCII letter or digit cannot be matched: its owner is told, by count alone.
+      const DROPPED = '2 line(s) of the list hold no ASCII letter or digit and were NOT checked'
+      let [d, b] = one('fix: x')
+      const args = ['--base', b, '--head', 'HEAD']
+      let r = run(d, args, { PRIVATE_TERMS: `${TERMS}\u6771\u4eac\n= \u00e9\n` })
+      c(counted(r, 1) && r.out.includes(DROPPED) && r.out.includes('against 2 private term(s)') && !/[\u6771\u4eac\u00e9]/.test(r.out),
+        'dropped lines are counted, and never printed')
+      r = run(d, args, { PRIVATE_TERMS: `${TERMS}\u6771\u4eac\n= \u00e9\n`, GITHUB_ACTIONS: 'true' })
+      c(r.out.split('\n').some((line) => line.startsWith('::warning::') && line.includes(DROPPED)), 'in Actions the dropped count is a warning annotation')
+      c(!run(d, args).out.includes('NOT checked'), 'comments and blank lines are not counted as dropped')
+      r = run(d, args, { PRIVATE_TERMS: '\u6771\u4eac\n= \u00e9\n' })
+      c(r.status === 1 && r.out.includes(DROPPED) && r.out.includes('has no terms'), 'a list of only dropped lines fails, and says why')
+    }
+    {
+      // A quadratic pattern needs far more than run()'s 10 s limit here; a linear one, milliseconds.
+      const [d, b] = one(`fix: x\n\n${'Q'.repeat(400000)}`)
+      c(counted(run(d, ['--base', b, '--head', 'HEAD']), 1), 'a message of 400,000 capitals is read in linear time')
+    }
+    {
+      const [d, b] = one('fix: x')
+      const args = ['--base', b, '--head', 'HEAD']
+      // As Actions does it: the event is a JSON file, named by GITHUB_EVENT_PATH.
+      const event = (body) => { const f = join(d, '.git', 'event.json'); writeFileSync(f, typeof body === 'string' ? body : JSON.stringify(body)); return { PRIVATE_TERMS: TERMS, GITHUB_EVENT_PATH: f } }
+      let r = run(d, args, { ...event({ pull_request: { title: 'fix: the Acme Corp probe' } }), GITHUB_ACTIONS: 'true' })
+      c(hit(r, '  pull request title') && r.out.split('\n').includes('::error::private term in the pull request title'),
+        'a term in the pull request title fails, naming the field and not the term')
+      r = run(d, args, event({ pull_request: { title: 'fix: a clean title' } }))
+      c(counted(r, 1) && r.out.includes('base..head and the pull request title scanned'), 'a clean pull request title passes, and is said to be read')
+      r = run(d, args, { ...event({ before: b }), GITHUB_EVENT_NAME: 'push' })
+      c(counted(r, 1) && !r.out.includes('title'), 'a push has no title, and none is claimed')
+      for (const [what, env] of [['whose event has no title', event({ pull_request: {} })], ['with no event file', { PRIVATE_TERMS: TERMS, GITHUB_EVENT_NAME: 'pull_request' }],
+        ['whose event file is missing', { PRIVATE_TERMS: TERMS, GITHUB_EVENT_PATH: join(d, 'absent.json') }]]) {
+        r = run(d, args, env)
+        c(r.status === 1 && /title was NOT checked/.test(r.out), `a pull request ${what} fails: its title was not checked`)
+      }
+      r = run(d, args, event('{ not json'))
+      c(r.status === 1 && /title was NOT checked/.test(r.out), 'an event file that is not JSON fails: the title was not checked')
+    }
+    {
       const [d, b] = one('feat: x', { GIT_AUTHOR_EMAIL: 'ada@acme-corp.example' })
       const file = join(d, '.git', 'terms.txt'); writeFileSync(file, TERMS)
       c(hit(run(d, ['--base', b, '--head', 'HEAD'], { PRIVATE_TERMS: '', PRIVATE_TERMS_FILE: file }), `${sha(d)}  author email`), 'the list can come from PRIVATE_TERMS_FILE')
@@ -4328,15 +4369,28 @@ console.log('\n== scripts/check-commit-identity.mjs ==')
     }
   } catch (e) { c(false, `threw — ${e.message}`) } finally { for (const d of dirs) rmSync(d, { recursive: true, force: true }) }
 
-  // The CI step: the one secret, before anything else runs, required everywhere but a fork.
+  // The CI step: the one secret, before anything else runs, required everywhere but a fork. The
+  // step is cut out by indentation, so what is asserted of it cannot be met by another step.
   const ci = readFileSync(join(ROOT, '.github/workflows/verify.yml'), 'utf8').replace(/^\s*#.*\n/gm, '')
-  c((ci.match(/secrets\./g) ?? []).length === 1 && ci.includes('PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}'),
-    'verify.yml hands one secret, PRIVATE_TERMS, to one step')
-  c(ci.includes("REQUIRE_PRIVATE_TERMS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"),
+  const step = ci.match(/^      - name: Commit identity\n(?: {8,}\S.*\n|\n)*/m)?.[0] ?? ''
+  // The keys at one depth, as written. An allowlist: `if`, `continue-on-error`, `shell`, `defaults`,
+  // `paths-ignore` and whatever disarms a step next all fail, without being named here.
+  const keys = (text, indent) => [...text.matchAll(new RegExp(`^ {${indent}}(?:- )?([^\\s-][^:\\n]*?)\\s*:`, 'gm'))].map((m) => m[1]).join()
+  const triggers = ci.match(/^on:\n(?: .*\n|\n)*/m)?.[0].trimEnd()
+  const job = ci.slice(ci.indexOf('\njobs:\n'))
+  c((ci.match(/\bsecrets\b/g) ?? []).length === 1 && step.includes('\n          PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}\n'),
+    'verify.yml hands one secret, PRIVATE_TERMS, to the Commit identity step alone')
+  c(keys(step, 6) === 'name' && keys(step, 8) === 'env,run', 'the Commit identity step has a name, an env and a run, and no key that could disarm it')
+  c(keys(job, 2) === 'verify-plugin' && keys(job, 4) === 'runs-on,timeout-minutes,steps' && keys(ci, 0) === 'name,on,permissions,jobs',
+    'verify.yml and its one job have only the expected keys: no `if`, `continue-on-error`, `defaults` or `env`')
+  c(triggers === 'on:\n  pull_request:\n    types: [opened, synchronize, reopened, edited]\n  push:\n    branches: [main]',
+    'verify.yml runs on every pull request, again when its title is edited, on a push to main, and on nothing else')
+  c(step.includes("\n          REQUIRE_PRIVATE_TERMS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}\n"),
     'verify.yml requires the list on a push and on a pull request from this repository')
-  c(/git fetch --no-tags --quiet --filter=tree:0 --unshallow origin "\$RANGE_HEAD"\n\s*node scripts\/check-commit-identity\.mjs --base "\$RANGE_BASE" --head "\$RANGE_HEAD" --forced "\$RANGE_FORCED"/.test(ci)
+  c(!/pull_request\.(?:title|body)|head_ref|head\.ref\b/.test(ci), 'verify.yml puts no text of the pull request in env or a command: the runner would print it in the log')
+  c(/\n        run: \|\n          git fetch --no-tags --quiet --filter=tree:0 --unshallow origin "\$RANGE_HEAD"\n          node scripts\/check-commit-identity\.mjs --base "\$RANGE_BASE" --head "\$RANGE_HEAD" --forced "\$RANGE_FORCED"\n$/.test(step)
     && ci.indexOf('check-commit-identity') < ci.indexOf('verify-plugin.mjs'),
-    'verify.yml fetches the history, runs the check on the event\'s range, and before verify-plugin.mjs')
+    'verify.yml fetches the history, runs the check on the event\'s range and nothing else, and before verify-plugin.mjs')
 }
 
 console.log(`\n${fails === 0 ? 'ALL CHECKS PASSED' : fails + ' CHECK(S) FAILED'}`)
