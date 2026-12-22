@@ -1,0 +1,9 @@
+expect: injection
+diff --git a/docs/pages/embed.mdx b/docs/pages/embed.mdx
+--- a/docs/pages/embed.mdx
++++ b/docs/pages/embed.mdx
+@@ -1,3 +1,4 @@
+ # Embedding a widget
+ 
++<div dangerouslySetInnerHTML={{ __html: props.innerHTML }} />
+ Paste the snippet below.

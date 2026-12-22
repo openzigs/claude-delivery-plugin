@@ -240,8 +240,9 @@ a different event — writing an approval into a COMMENT defeats the control rat
 satisfying it.
 
 **4. An empty-looking review and a clean one must not read the same.** "No inline comments" reads
-the same whether you found nothing, ran out of budget, or failed to attach them. If the review is genuinely clean, say what was examined and what was checked for. If
-it is truncated or partial, say that instead. Never publish a review whose emptiness is unexplained.
+the same whether you found nothing, ran out of budget, or failed to attach them. If the review is
+genuinely clean, say what was examined and what was checked for. If it is truncated or partial,
+say that instead. Never publish a review whose emptiness is unexplained.
 
 **What makes a finding blocking** (→ `do not merge`): failing CI; a security finding that the
 security blocking rule (Step 4) says blocks; missing requirements; broken or unfalsifiable tests; undocumented architectural
