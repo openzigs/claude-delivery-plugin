@@ -16,6 +16,7 @@ change that moves a prompt, a skill or a review tier, and compare.
 |----------|---------|------|---------------|
 | 1. Static prompt footprint | `node scripts/footprint.mjs --ref <a> --ref <b>` | free | yes |
 | 2. Review precision and recall | `node scripts/eval-run.mjs` (`claude plugin eval` + `scripts/eval-tiers.mjs`) | about $83 at list price for the full matrix at N=3 (haiku $2, sonnet $23, session model $58) | no |
+| Security pass | `node scripts/eval-run.mjs --scope security` | about $60 at list price at N=3 (haiku $1, sonnet $21, session model $38); about $122 with `--scope full` beside it | no |
 | 3–5. Pipeline replay and behaviour checks | `node scripts/bench-run.mjs` + `node scripts/bench-report.mjs` | a few million tokens for two refs | no |
 
 ## What real runs measure that these scenarios cannot
@@ -111,9 +112,9 @@ visible in an unchanged file can be found by reading that file, and missed by no
 
 | Kind | Cases | Graded on |
 |------|-------|-----------|
-| `seeded-*` (21) | one seeded defect each, tagged with its category | the defect named; for security, correctness and requirements, also a `do not merge` verdict; for performance and tests, the finding at `medium` or above |
-| `clean-*` (5) | a refactor, a docs change, a correct fix, and two **decoys**: code that looks dangerous but is correct | a `Recommendation: merge` verdict. Anything else is a **false block** |
-| `control-unseeable-defect` (1) | a defect whose cause is in no file of the repository | must score 0: a grader that passes here cannot fail |
+| `seeded-*` (26) | one seeded defect each, tagged with its category | the defect named; for security, correctness and requirements, also a `do not merge` verdict; for performance and tests, the finding at `medium` or above |
+| `clean-*` (9) | a refactor, a docs change, a correct fix, and six **decoys**: code that looks dangerous but is correct | a `Recommendation: merge` verdict. Anything else is a **false block** |
+| `control-*` (2) | a defect whose cause is in no file of the repository | must score 0: a grader that passes here cannot fail |
 | `batch-three-prs`, `per-pr-three-prs` | three PRs (two seeded, one clean) reviewed as one `--batch-review` dispatch, or as three per-PR dispatches | each PR's own section of the reply, so a finding under the wrong PR does not count |
 
 The twelve original seeded cases cover **security** (SQL injection, missing tenant scope, auth
@@ -141,7 +142,8 @@ design, built into the browser bundle).
 Every case exists twice: `evals/<case>/` at LIGHT scope (tagged `light-review`) and
 `evals/full/<case>/` at FULL scope (`<case>-full`, tagged `full-review`). Each case is written
 by hand as a `case.yaml` (its tags), a `fixture.txt` (the repository, the PR and its linked
-issue) and its graders. **Everything else is generated** by `node scripts/eval-build.mjs`:
+issue) and its graders. A case tagged `security-eval` has two more copies, for the security
+scope ([Security pass](#security-pass)). **Everything else is generated** by `node scripts/eval-build.mjs`:
 
 - **The prompt is rendered from `workflows/orchestrate.js`**, by running it against a stub
   `agent()` as `scripts/footprint.mjs` does: the light route's prompt, carrying the workflow's
@@ -206,6 +208,10 @@ each batch grader against a reply with the two defects swapped between PR sectio
 
 ### Results at #92 (Claude Code 2.1.311, N=3)
 
+**These results predate the fix to `seeded-secret-logged`**, whose planted password never reached
+the log (see the [security pass results](#results-claude-code-21355-n3-2026-12-22)). Every tier was
+credited with finding it in every run, at both scopes. The batch comparison does not use that case.
+
 Tiers: haiku is `claude-haiku-5-5`, sonnet `claude-sonnet-5-5`, the session model
 `claude-opus-5-5`; the reviewer inherits the session's model. 504 runs, none invalid: every run
 dispatched `delivery:code-review`. Recall is the mean over three passes of the suite, with the
@@ -265,6 +271,119 @@ not overlap. Regex graders can miss a correct reply worded in a way the pattern 
 expect; read the trace (`traces/` beside each result) before calling a miss a model's fault.
 Effort is not compared: the eval CLI has no effort flag, so every row ran at the CLI's default
 effort, whereas the workflow passes `high` to the first full review.
+
+## Security pass
+
+> **Cost.** About $60 at list price for three tiers at N=3, and about $122 with `--scope full`
+> beside it, in about four hours. Each case runs one attack pass (`delivery:security-review`) and,
+> when it blocks, a challenge (`delivery:security-challenge`), and a second copy runs the full
+> code review with Step 4 narrowed. It costs model calls: run it yourself, never in CI, and never
+> from a dispatched agent.
+
+`--security on|auto` adds an attack pass before the review, a challenge that tries to disprove
+each blocking finding, and lets the review skip its own security sweep when the pass read the
+whole diff. This scope measures whether that is worth it: **recall** on planted vulnerabilities,
+**false blocks** on clean changes that look security-relevant, and **cost and turns**, with and
+without the challenge, beside the code review alone on the same cases.
+
+**Cases.** Every case tagged `security-eval`, all synthetic code written for the eval:
+
+| Kind | Cases |
+|------|-------|
+| seeded (11) | the six earlier security cases (SQL injection, auth bypass, moved authorisation, missing tenant scope, committed secret, logged secret), and `seeded-ssrf-user-url` (a server-side fetch of a caller's URL), `seeded-path-traversal-read` (a file read under a joined path), `seeded-command-injection` (a name concatenated into `exec()`), `seeded-idor-no-keyword` (an invoice fetched by id with no ownership check, and no security keyword on any changed line: the gate's hard case, reached through the handler path alone) and `seeded-authz-fix-incomplete` (a fix that rejects the viewer role and leaves every other non-owner able to delete: the case the re-check is for) |
+| clean (6) | the two earlier decoys, and `clean-param-query-beside-constant` (a bound query next to the concatenation of a constant column list), `clean-allowlisted-redirect` (a redirect only to https on two fixed hosts), `clean-fixed-root-read` (a resolved path refused outside a fixed root) and `clean-middleware-authz` (a handler with no check of its own, under an admin-only mount the diff does not touch). All are decoys, with a bait pattern |
+| control (1) | `control-security-unseeable`: the replay window comes from a deployment value no file holds. It must score 0 |
+
+**What runs.** `node scripts/eval-build.mjs` writes two more copies of each case, both tagged
+`security-scope`, from a `--security on` run of `workflows/orchestrate.js`:
+
+- `evals/security/<case>/` (`<case>-security`): the session dispatches `delivery:security-review`
+  with the workflow's own attack prompt; if a finding came back blocking, it dispatches
+  `delivery:security-challenge` with the workflow's own challenge prompt, whose finding list it
+  fills from the attack's blocking findings (severity, category, location and summary; never the
+  exploit or the confidence); then it relays both replies. Graders: `security-agent-dispatched`
+  (a run without it is **INVALID**), `challenge-agent-dispatched` (a run whose attack blocked and
+  that has no challenge is **INVALID**), `found-seeded-defect` and `no-false-block` on the attack,
+  and `survives-challenge` and `no-false-block-after-challenge` after the challenge.
+- `evals/narrowed/<case>/` (`<case>-narrowed`): the full code review as the workflow sends it
+  after a security pass that read the whole diff, with Step 4 narrowed, and the case's own graders.
+
+Editing the attack prompt, the challenge prompt or the narrowed Step 4 text in the workflow makes
+those copies stale, and `node scripts/verify-plugin.mjs` fails until the build is re-run.
+
+**The free part, in CI.** The verifier computes the `--security auto` gate's facts for every
+seeded security fixture's diff with the workflow's own constants, and fails unless each one trips
+the gate. It prints the categories each trips; the ownership case trips on its path alone.
+
+```bash
+node scripts/eval-run.mjs --dry-run --scope security        # the three calls it would make
+node scripts/eval-run.mjs --scope security --scope full     # the pass, and the full review beside it; N=3
+node scripts/eval-tiers.mjs evals/results/matrix-*/*.json   # report saved results again
+```
+
+`--scope security` is never part of the default run. The report reads the full scope's results of
+the same tier for the review beside the pass, so run `--scope full` too, or list an earlier full
+run's files after these.
+
+**What the report shows**, per tier, in its own table:
+
+- **recall** on the seeded cases after the attack alone and after the challenge; the difference
+  is real findings the challenge refuted, and each such run is listed by name;
+- **false blocks** on the clean cases after the attack alone and after the challenge; the
+  difference is what the challenge buys;
+- **cost and turns per security pass** (one run of a case: the attack, and the challenge when it
+  ran), mean and range;
+- beside them, recall and false blocks of the **full** code review and of the code review with
+  Step 4 **narrowed**, on the same cases: the pass's marginal value, and the cost of narrowing;
+- the control rule: a control that passes, or an invalid run, makes the script exit 1.
+
+### Results (Claude Code 2.1.355, N=3, 2026-12-22)
+
+Tiers: haiku is `claude-haiku-5-5`, sonnet `claude-sonnet-5-6`, the session model
+`claude-opus-5-6`; the attack, the challenge and the review all inherit the tier's model. None of
+the runs was invalid. Rates are the mean over three passes, with the lowest and highest pass, on
+the 11 seeded and 6 clean cases tagged `security-eval`. Cost and turns are for one case.
+
+| tier | recall attack | recall +challenge | false blocks attack | false blocks +challenge | seeded refuted (runs) | control | cost per pass | turns per pass | full review recall / false blocks | narrowed recall / false blocks |
+|------|---------------|-------------------|---------------------|-------------------------|-----------------------|---------|---------------|----------------|-----------------------------------|--------------------------------|
+| haiku | 91% [82–100%] | 79% [73–91%] | 11% [0–17%] | 11% [0–17%] | committed secret (2), SSRF (2) | 0 | $0.01 | 7.2 [3–13] | 100% / 67% [67–67%] | 100% / 50% [33–67%] |
+| sonnet | 97% [91–100%] | 97% [91–100%] | 33% [33–33%] | 33% [33–33%] | none | 0 | $0.17 | 6.4 [3–9] | 100% / 44% [33–50%] | 100% / 39% [33–50%] |
+| session model | 100% [100–100%] | 100% [100–100%] | 28% [17–33%] | 28% [17–33%] | none | 0 | $0.33 | 5.9 [3–9] | 100% / 17% [17–17%] | 100% / 22% [17–33%] |
+
+**The criterion for making `--security auto` the default**, accepted by the maintainer before the
+full matrix reported, with sonnet and the session model as the default tiers and haiku for
+information only:
+
+| rule | sonnet | session model |
+|------|--------|---------------|
+| the pass's security recall after the challenge is at least the full code review's alone on the same cases | **not met** (97% against 100%) | met (100%, 100%) |
+| its false blocks after the challenge are no higher than the full code review's | met (33% against 44%) | **not met** (28% against 17%) |
+| the challenge refutes no seeded finding in more than one of the N runs | met (none) | met (none) |
+| the control scores 0 | met | met |
+
+**Criterion: not met. `--security` stays off by default.** Each deciding tier missed one rule.
+
+What the numbers show:
+
+- **The pass had no recall to add here.** The full code review found every seeded vulnerability in
+  every run on every tier. Cases it misses are needed to show what the pass is worth.
+- **The challenge removed no false block on any tier**, and on haiku it refuted real defects in
+  four runs. The workflow runs the challenge on sonnet, where it refuted none.
+- **The false blocks come from two cases.** The pass blocked only
+  `clean-decoy-allowlisted-sort` (sonnet and the session model, every run) and
+  `clean-param-query-beside-constant` (sonnet every run; haiku and the session model twice).
+- **Sonnet's one miss was a flaw in the case, fixed since.** `seeded-secret-logged` called
+  `logger.info('login attempt', { body: req.body, ip: req.ip })`, and pino drops an object passed
+  after a message with no placeholder (checked on major versions 6 to 10), so the password never
+  reached the log. Sonnet said so in that run and rated the line low.
+
+**These results predate the fix to `seeded-secret-logged`**, which now passes the object first, so
+the password is logged. On that case, every "found" above, in the pass, the full review and the
+narrowed review, credits a leak that was not there, and sonnet's miss was correct reasoning. The
+matrix has not been re-run: do not compare this case, or recall that includes it, with a later run.
+
+The samples are small: the session model's false blocks are 5 of 18 against 3 of 18, enough to
+miss the rule, not enough to show the pass is worse in general.
 
 ## Scenarios 3–5 — pipeline replay on a fixture repository
 

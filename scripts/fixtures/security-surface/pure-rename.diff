@@ -1,0 +1,5 @@
+expect: none
+diff --git a/src/utils/format-date.js b/src/utils/date-format.js
+similarity index 100%
+rename from src/utils/format-date.js
+rename to src/utils/date-format.js

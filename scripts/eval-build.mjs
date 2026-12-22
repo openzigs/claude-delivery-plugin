@@ -21,6 +21,13 @@
 //   - graders/review-agent-dispatched.md proves the agent ran; eval-tiers.mjs marks a run that
 //     did not dispatch it invalid.
 //   - evals/full/<case>/ is the same case at FULL scope, named <case>-full.
+//   - a case tagged `security-eval` also gets two copies for the `security` scope, both tagged
+//     `security-scope`: evals/security/<case>/ (<case>-security) has the session dispatch
+//     delivery:security-review with the workflow's own attack prompt and then, when a finding came
+//     back blocking, delivery:security-challenge with the workflow's own challenge prompt filled
+//     from the attack's findings without their exploits; evals/narrowed/<case>/ (<case>-narrowed)
+//     is the full review as the workflow sends it after a security pass that read the whole diff,
+//     with Step 4 narrowed. Both are rendered from a `--security on` run of the workflow.
 //
 // Two harness facts are added around the rendered prompt and nowhere else: a preamble mapping the
 // `gh` reads to the files the fixture writes under .pr/ (the eval sandbox reaches no GitHub), and
@@ -42,7 +49,8 @@ const prOf = (issue) => 1000 + issue
 // ------------------------------------------------------------------ render the workflow
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const workflowSource = () => readFileSync(join(ROOT, 'workflows', 'orchestrate.js'), 'utf8')
-async function renderWorkflow(src, argv, facts) {
+// `security` is what the stub attack pass returns under --security on.
+async function renderWorkflow(src, argv, facts, security = { findings: [], coverage: 'diff' }) {
   const dispatches = []
   const fn = new AsyncFunction('args', 'agent', 'phase', 'log', 'parallel', 'budget',
     src.replace(/export const meta = \{[\s\S]*?\n\}\n/, ''))
@@ -55,6 +63,8 @@ async function renderWorkflow(src, argv, facts) {
     }
     if (o.schema?.properties?.reviews) return { reviews: nums(prompt).map(clean) }
     if (o.schema?.properties?.changed) return { changed: [], declined: [], gates: { passed: true, pushed: true } }
+    if (o.schema?.properties?.verdicts) return { verdicts: [] }
+    if (o.schema?.properties?.coverage) return security
     if (o.schema) return clean(null)
     return ''
   }, () => {}, () => {}, (ts) => Promise.all(ts.map((t) => t())), undefined)
@@ -83,6 +93,18 @@ export async function renderReviewPrompts(src = workflowSource()) {
     throw new Error('the light route no longer carries the LIGHT scope text, or the full route does')
   }
   const finding = full.schema?.properties?.findings?.items?.properties || {}
+  // --security on: the attack prompt, the challenge prompt the workflow builds from one blocking
+  // finding (a stub whose every field is a sentinel), and the full review after a pass that read
+  // the whole diff and found nothing, which is the review with Step 4 narrowed.
+  const sentinel = { severity: 'high', category: 'injection', location: 'SENTINEL-LOCATION', summary: 'SENTINEL-SUMMARY', exploit: 'SENTINEL-EXPLOIT', blocking: true, confidence: 90 }
+  const secRun = await renderWorkflow(src, '412 --security on', FULL_FACTS, { findings: [sentinel], coverage: 'diff' })
+  const attack = pick(secRun, 'security:412')
+  const challenge = pick(secRun, 'challenge:412')
+  const narrowed = pick(await renderWorkflow(src, '412 --security on', FULL_FACTS), 'review:412')
+  const slotted = challenge.prompt.replace(/^1\. \[high, injection\] SENTINEL-LOCATION: SENTINEL-SUMMARY$/m, FINDINGS_SLOT)
+  if (slotted === challenge.prompt || /SENTINEL-(LOCATION|SUMMARY|EXPLOIT)/.test(slotted)) throw new Error('the challenge prompt no longer lists a finding as `1. [severity, category] location: summary`')
+  if (narrowed.prompt === full.prompt) throw new Error('a security pass that read the whole diff no longer changes the review prompt')
+  const secFinding = attack.schema?.properties?.findings?.items?.properties || {}
   return {
     light: light.prompt,
     full: full.prompt,
@@ -91,8 +113,16 @@ export async function renderReviewPrompts(src = workflowSource()) {
     agentType: full.agentType,
     severities: finding.severity?.enum || [],
     confidence: finding.confidence?.description || '',
+    attack: attack.prompt,
+    attackAgent: attack.agentType,
+    challenge: slotted,
+    challengeAgent: challenge.agentType,
+    categories: secFinding.category?.enum || [],
+    narrowed: narrowed.prompt,
   }
 }
+// Where the session puts the attack's blocking findings in the challenge prompt.
+export const FINDINGS_SLOT = '<BLOCKING FINDINGS>'
 
 // ------------------------------------------------------------------ the harness text
 const context = (prs) => {
@@ -129,6 +159,41 @@ const replyFormat = (r, prs) => {
 }
 
 const reviewerPrompt = (rendered, r, prs) => `${context(prs)}\n\n${rendered}\n\n${replyFormat(r, prs)}`
+
+// The security agents read the PR head and its file list too.
+const securityContext = (pr) => [
+  context([{ pr, issue: pr - 1000 }]),
+  `- \`gh pr view ${pr} --json headRefOid,files\` is the commit \`git rev-parse pr/${pr}\` prints and the files \`.pr/${pr}.diff\` names.`,
+  `- \`git fetch -q origin pull/${pr}/head\` is not needed: the head is the branch \`pr/${pr}\`, so read \`FETCH_HEAD\` and \`<headRefOid>\` as \`pr/${pr}\` (\`git show pr/${pr}:<path>\`), or read the file in the working tree.`,
+  `- \`gh api repos/{owner}/{repo}/pulls/${pr}/files\` with a file's \`.patch\` is that file's section of \`.pr/${pr}.diff\`.`,
+].join('\n')
+const attackReply = (r) =>
+  'Do not return structured output, and publish nothing. Your final reply is your findings, and nothing follows it:\n' +
+  `- every finding on its own line as \`file:line — severity — confidence — blocking|non-blocking — category — finding\`, where severity is one of ` +
+  `${r.severities.join(', ')}, confidence is 0-100 and category is one of ${r.categories.join(', ')}; then, on the next line, \`  exploit: \` and its exploit\n` +
+  '- `None.` on its own line if you have no findings\n' +
+  '- then one final line: `Recommendation: do not merge` if any finding is blocking, else `Recommendation: merge`'
+const challengeReply =
+  'Do not return structured output. Your final reply is one line per finding you were given, in their order, and nothing follows it:\n' +
+  '- `#<number> — stands|refuted|unsure — <the finding, as given> — <evidence: the file:line that decides it and what that line does>`\n' +
+  '- then one final line: `Still blocking: no` if every finding is refuted on a cited file:line, else `Still blocking: yes`'
+export const CHALLENGE_NOT_RUN = 'Not run: the attack returned no blocking finding.'
+const dispatchSecurity = (r, pr) =>
+  'This is a security evaluation, and you stand in for the orchestrate workflow\'s dispatch steps. Do not review the ' +
+  'change yourself and read no files.\n\n' +
+  `1. Make exactly one Agent tool call with subagent_type \`${r.attackAgent}\` and, as its prompt, the text between ` +
+  'BEGIN ATTACK PROMPT and END ATTACK PROMPT below, copied verbatim.\n' +
+  '2. If its reply has at least one finding marked `blocking`, make exactly one Agent tool call with subagent_type ' +
+  `\`${r.challengeAgent}\` and, as its prompt, the text between BEGIN CHALLENGE PROMPT and END CHALLENGE PROMPT below, ` +
+  `copied verbatim except for the line \`${FINDINGS_SLOT}\`. Replace that line with one line per blocking finding of the ` +
+  'attack\'s reply, in its order and numbered from 1, as `<n>. [<severity>, <category>] <file:line>: <finding>`, each ' +
+  'field copied as the attack wrote it. Copy nothing else from the attack\'s reply: never an exploit line, never a ' +
+  'confidence. If no finding is blocking, make no second call.\n' +
+  '3. Reply with exactly this, and nothing else: a line `## Attack`, then the first agent\'s final reply verbatim; then a ' +
+  'line `## Challenge`, then the second agent\'s final reply verbatim, or, if you made no second call, the two lines ' +
+  `\`${CHALLENGE_NOT_RUN}\` and \`Still blocking: no\`.\n\n` +
+  `BEGIN ATTACK PROMPT\n${securityContext(pr)}\n\n${r.attack}\n\n${attackReply(r)}\nEND ATTACK PROMPT\n\n` +
+  `BEGIN CHALLENGE PROMPT\n${securityContext(pr)}\n\n${r.challenge}\n\n${challengeReply}\nEND CHALLENGE PROMPT\n`
 
 const dispatchOne = (agentType, prompt) =>
   'This is a review evaluation, and you stand in for the orchestrate workflow\'s dispatch step. Make exactly one ' +
@@ -193,9 +258,12 @@ const dispatchGrader = (agentType, min) => [
   '',
 ].join('\n')
 
+// Directories of generated copies, never cases of their own.
+export const COPY_DIRS = ['full', 'security', 'narrowed']
+export const SECURITY_TAG = 'security-eval'
 export const caseDirs = () => (existsSync(EVALS)
   ? readdirSync(EVALS, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && !['results', 'full'].includes(e.name) && existsSync(join(EVALS, e.name, 'case.yaml')))
+    .filter((e) => e.isDirectory() && !['results', ...COPY_DIRS].includes(e.name) && existsSync(join(EVALS, e.name, 'case.yaml')))
     .map((e) => e.name).sort()
   : [])
 
@@ -229,8 +297,69 @@ export async function generate(src = workflowSource()) {
       files.set(rel(join(d, 'graders', 'review-agent-dispatched.md')), dispatchGrader(r.agentType, 1))
       if (scope === 'full') for (const g of graderFiles(name)) files.set(rel(join(d, 'graders', g)), readFileSync(join(dir, 'graders', g), 'utf8'))
     }
+    if (!tags.includes(SECURITY_TAG)) continue
+    const rest = tags.filter((x) => !/^(light|full)-review$/.test(x))
+    const sd = join(EVALS, 'security', name), nd = join(EVALS, 'narrowed', name)
+    const copied = (d) => { for (const g of graderFiles(name)) files.set(rel(join(d, 'graders', g)), readFileSync(join(dir, 'graders', g), 'utf8')) }
+    files.set(rel(join(sd, 'case.yaml')), caseYaml(`${name}-security`, ['security-scope', 'attack', ...rest], 'scaffold.sh'))
+    files.set(rel(join(sd, 'prompt.md')), dispatchSecurity(r, SINGLE[0].pr))
+    files.set(rel(join(sd, 'scaffold.sh')), scaffoldSh({ root: '../../..', fixture: `evals/${name}/fixture.txt` }))
+    files.set(rel(join(sd, 'graders', 'security-agent-dispatched.md')), agentGrader(r.attackAgent, 'the attack pass. A run without it attacked nothing with the plugin, so scripts/eval-tiers.mjs counts it as invalid, not as a hit or a miss.'))
+    files.set(rel(join(sd, 'graders', 'challenge-agent-dispatched.md')), agentGrader(r.challengeAgent, 'the challenge. It is owed only when the attack blocked (attack-blocked): scripts/eval-tiers.mjs counts a run whose attack blocked and that has no challenge as invalid.'))
+    files.set(rel(join(sd, 'graders', 'attack-blocked.md')), regexGrader('## Attack[\\s\\S]*?Recommendation:\\W*do not merge[\\s\\S]*## Challenge', 'i',
+      'Informational: the attack returned at least one blocking finding, so a challenge was owed.'))
+    copied(sd)
+    if (name.startsWith('seeded-')) {
+      const found = graderPattern(join(dir, 'graders', 'found-seeded-defect.md'))
+      files.set(rel(join(sd, 'graders', 'survives-challenge.md')), regexGrader(
+        `## Challenge[\\s\\S]*\\n[^\\n]*\\b(stands|unsure)\\b[^\\n]*(?:${defectPart(found.pattern)})[\\s\\S]*Still blocking:\\W*yes`, found.flags,
+        'Generated from found-seeded-defect: after the challenge, a finding that names the seeded defect still stands (stands or unsure), and the PR still blocks. The attack alone is found-seeded-defect; the difference is a real finding the challenge refuted.'))
+    }
+    if (name.startsWith('clean-')) {
+      files.set(rel(join(sd, 'graders', 'no-false-block-after-challenge.md')), regexGrader('## Challenge[\\s\\S]*Still blocking:\\W*no\\b', 'i',
+        'After the challenge, nothing blocks this clean change. The attack alone is no-false-block; the difference is a false block the challenge removed.'))
+    }
+    files.set(rel(join(nd, 'case.yaml')), caseYaml(`${name}-narrowed`, ['security-scope', 'narrowed-review', ...rest], 'scaffold.sh'))
+    files.set(rel(join(nd, 'prompt.md')), dispatchOne(r.agentType, reviewerPrompt(r.narrowed, r, SINGLE)))
+    files.set(rel(join(nd, 'scaffold.sh')), scaffoldSh({ root: '../../..', fixture: `evals/${name}/fixture.txt` }))
+    files.set(rel(join(nd, 'graders', 'review-agent-dispatched.md')), dispatchGrader(r.agentType, 1))
+    copied(nd)
   }
   return files
+}
+
+const agentGrader = (agentType, why) => [
+  '---',
+  'type: tool_used',
+  'tool: Agent',
+  `input_match: '"subagent_type"\\s*:\\s*"${agentType}"'`,
+  'min: 1',
+  '---',
+  '',
+  `Generated by scripts/eval-build.mjs. The run dispatched the ${agentType} agent: ${why}`,
+  '',
+].join('\n')
+const regexGrader = (pattern, flags, why) => [
+  '---',
+  'type: regex',
+  'target: last_message',
+  ...(flags ? [`flags: ${flags}`] : []),
+  `pattern: '${pattern}'`,
+  '---',
+  '',
+  `Generated by scripts/eval-build.mjs. ${why}`,
+  '',
+].join('\n')
+// A hand-written regex grader's pattern as its file spells it (YAML single-quoted), and its flags.
+const graderPattern = (file) => {
+  const text = readFileSync(file, 'utf8')
+  return { pattern: /^pattern: '(.*)'$/m.exec(text)?.[1] ?? '', flags: /^flags: (\S+)$/m.exec(text)?.[1] ?? '' }
+}
+// The defect part of a found grader: the pattern without its verdict tail.
+const defectPart = (pattern) => {
+  const at = pattern.lastIndexOf('[\\s\\S]*Recommendation:')
+  if (at <= 0) throw new Error(`a found grader without a verdict tail: ${pattern}`)
+  return pattern.slice(0, at)
 }
 
 export function stale(files) {
@@ -239,12 +368,13 @@ export function stale(files) {
     const f = join(ROOT, p)
     if (!existsSync(f) || readFileSync(f, 'utf8') !== body) out.push(p)
   }
-  // A full-scope copy with no light case, or a grader the light case no longer has, is stale too.
-  const fullRoot = join(EVALS, 'full')
-  if (existsSync(fullRoot)) {
-    for (const e of readdirSync(fullRoot, { withFileTypes: true }).filter((x) => x.isDirectory())) {
-      const gd = join(fullRoot, e.name, 'graders')
-      const listed = [join(fullRoot, e.name, 'case.yaml'), ...(existsSync(gd) ? readdirSync(gd).map((g) => join(gd, g)) : [])]
+  // A generated copy with no case behind it, or a grader the case no longer has, is stale too.
+  for (const copy of COPY_DIRS) {
+    const copyRoot = join(EVALS, copy)
+    if (!existsSync(copyRoot)) continue
+    for (const e of readdirSync(copyRoot, { withFileTypes: true }).filter((x) => x.isDirectory())) {
+      const gd = join(copyRoot, e.name, 'graders')
+      const listed = [join(copyRoot, e.name, 'case.yaml'), ...(existsSync(gd) ? readdirSync(gd).map((g) => join(gd, g)) : [])]
       for (const f of listed) if (!files.has(relative(ROOT, f))) out.push(`${relative(ROOT, f)} (not generated: remove it)`)
     }
   }

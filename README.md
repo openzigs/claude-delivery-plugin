@@ -8,7 +8,7 @@ claude plugin install delivery@claude-delivery-plugin
 Then, in any GitHub repository, `/delivery:orchestrate <issue number>` takes that issue to a
 reviewed pull request. **Website: [openzigs.com/claude-delivery-plugin](https://openzigs.com/claude-delivery-plugin/)**
 
-A project-agnostic delivery pipeline for Claude Code: three workflows, nine agents and
+A project-agnostic delivery pipeline for Claude Code: three workflows, eleven agents and
 twelve skills that take a GitHub issue from implementation through **independent review**,
 fix and re-review — or turn a topic into a filed epic with sub-issues — plus a read-only
 report of what each run cost.
@@ -164,6 +164,8 @@ command on the same line.
 /delivery:orchestrate 412 413 --triage        read each issue's story points first, so size routing needs no hint; unmeasured
 /delivery:orchestrate 412 413 --per-issue     a fresh implementer per issue instead of one for the batch; unmeasured
 /delivery:orchestrate 412 --e2e               Playwright specs for a UI-labelled PR, before its review
+/delivery:orchestrate 412 --security on       an attack pass on each PR's diff before its review; opt-in (default off), unmeasured
+/delivery:orchestrate 412 --security auto     the same pass, only for a PR with a security surface; unknown means run
 /delivery:orchestrate make the audit filter honour a date range
                                               a description: the implementer files the issue first
 ```
@@ -221,6 +223,82 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
 - **`--e2e`** dispatches `delivery:e2e-test` for each PR whose issue carries a UI label (`ui`,
   `ux`, `frontend`, `client`, `web` or `design` as a whole word), before the review, so the specs
   are reviewed with the change. A PR that gained specs takes the full review.
+- **`--security on`** (opt-in, default off) dispatches `delivery:security-review` for each PR
+  before its review, and before a `--batch-review` batch review. It attacks the diff and reports
+  only what the diff introduces, each finding with an exploit. Its findings join the review's,
+  so a blocking security finding alone starts a fix, and the fix agent sees the exploit. A pass
+  that returns nothing is logged as *NOT security-reviewed* and the review still runs.
+  `--security off` is the same as no flag, and a second `--security` with a different mode stops the
+  run before anything is dispatched. **Unmeasured**: it adds an agent per PR, and no eval
+  has yet shown what it finds that the review's own security step misses.
+- **`--security auto`** (opt-in, also unmeasured): the attack pass runs only for a PR with a security surface. The workflow decides it from facts
+  read by a gate of its own, never by the implementer whose diff the pass attacks: one
+  `delivery:triage` dispatch per PR on Haiku at `low` effort (phase *Security gate*, label
+  `gate:<issue>`) runs fixed commands only. They give the PR's changed paths, paged through the
+  API so no list is cut at 100, its `changedFiles` and labels, and the security keywords on its
+  added and removed lines (one `gh pr diff | grep` pipeline; removing a permission check counts).
+  The gate reads the PR's labels and, for an issue, the issue's labels itself, so a label on either
+  runs the pass; the implementer's report of the issue's labels can only add a run, never skip one.
+  In order: a label containing `secur`, `auth`, `privacy`, `payment` or `billing` runs it; facts that
+  could not be read run it, a gate that returned nothing, a diff `gh` could not return, an empty
+  list of changed files and fewer paths than `changedFiles` (or no count) included
+  (`security surface unknown`: **unknown means run**); a path or keyword in
+  any category runs it (`surface: <categories>`); anything else skips the attack pass, at the cost
+of the haiku gate read alone
+  (`no security surface in <n> changed files`). The categories are `access-control` (auth, session
+  and token paths, and request handlers, routes and controllers, because a missing authorisation
+  check has no keyword of its own), `injection`, `ssrf`, `path-traversal`, `secrets`, `crypto`,
+  `deserialization`, `unsafe-default` (CORS, CSP, Dockerfiles, CI workflows, infrastructure as code)
+  and `dependency` (a changed manifest; a lockfile alone is not a surface). Documentation, images
+  and lockfiles contribute nothing, so a change made only of them is skipped whatever words it adds.
+  An `.svg` (it can carry script) or `.mdx` (executable JSX) file is not documentation here: its
+  keywords count.
+  The result records `security.why` and `security.surface` for every PR, skipped or not, and the
+  attack prompt lists the matched paths first. `--pr` gets the same gate, so it routes on the same facts:
+  with `auto`, `--pr` adds one small triage dispatch per run: one `delivery:triage` read on
+  Haiku at `low` effort (phase *Triage*, label `triage:prs`) gives every PR's facts at once, in
+  place of a gate per PR. A PR it leaves out, or a read that returns nothing, is unknown, so its
+  pass runs. Its tokens are the run's `triage.outputTokens`.
+  With `off` or `on` no gate is dispatched, and with any mode the implementer's prompt and schema are
+  the ones with no flag.
+- **Who publishes the security findings.** The security agents write nothing to GitHub, so the
+  code review publishes the security findings: its prompt lists each one (severity, location,
+  summary, and `blocking`, `non-blocking` or `refuted: <evidence>`, never the exploit), and the
+  reviewer puts them under a `### Security pass` heading in its review without re-verifying them
+  or returning them as its own. When the pass returned and reported `coverage: diff`, the review
+  narrows its Step 4: it skips the OWASP category sweep and reports only a security problem it
+  notices during the other steps (the protected and ignored path checks still apply). If the pass
+  did not return or read only part of the diff, Step 4 runs in full. With no pass routed the
+  review prompt is unchanged. A review finding at the location of a security finding that is
+  counted (not refuted, not below the confidence floor) is counted once, as the security pass's,
+  unless it is more severe, or blocks where the security finding does not, or blocks and only an
+  owner or time can clear it: then the review's own finding stays too. This saving is unmeasured.
+- **The security re-check** (with `--security on` or `auto`, after a fix): the fix's own diff,
+  `git diff <base>..HEAD`, is attacked again by `delivery:security-review` (phase *Security
+  re-check*, label `recheck:<issue>`, the session model at `high` effort) when a blocking security
+  finding was sent to the fix, or when the fix's own diff shows a security surface. That second
+  trigger is read by a haiku gate of its own on the fix's diff (`fixgate:<issue>`), never from the
+  fix agent, whose prompt and schema are unchanged. The base is the commit the review read, else
+  the one the first security pass read; with neither, no re-check runs and the reason is recorded.
+  The gate's commands stop at the first failure, so a failed fetch never reads a stale head, and a
+  fix whose own diff changed no files (0 of 0) gets no re-check.
+  It reports whether each security finding sent to the fix is closed, by re-trying its exploit, and
+  any new vulnerability the fix introduced; new blocking ones go to the challenge. The re-review
+  publishes its results and does not re-verify what it covered. `stillBlocking` is also `true` when
+  a blocking finding sent to the fix is still open or a new one survived. There is no third cycle.
+  The result records `security.recheck` and `outputTokens.securityRecheck`.
+- **The security challenge** (with `--security on` or `auto`): when the attack pass returns a
+  blocking finding, `delivery:security-challenge` tries to disprove each blocking finding (phase
+  *Security challenge*, one dispatch per PR for the attack pass, and one more, `rechallenge:<issue>`,
+  for new blocking findings of a security re-check; on Sonnet at `high` effort whatever
+  `--small-model` says), given its location, severity, category and summary only, never the
+  exploit. It reads files at the commit the attack pass read, not at a head that may have moved. A
+  finding is refuted only when the verdict is `refuted` and its evidence cites a `file:line` other
+  than the finding's own location (a URL's host or an address and port is not one): it then becomes
+  `blocking: false` and `refuted: true`, is never sent to the fix, and stays in `security.findings`
+  so it is still visible. `stands`, `unsure`, a missing index or no answer at all leave it blocking.
+  With no blocking security finding nothing is dispatched. The result records `security.challenge`
+  and `outputTokens.challenge`.
 
 **Model and effort per phase:**
 
@@ -232,6 +310,10 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
 | Re-review | Sonnet; escalated to the session model at full scope if the first review was light and still blocked, or if the fix is over 5 files / 150 lines | `medium`, or `high` when escalated |
 | Triage (`--triage`, `--epic`) | Haiku | `low` |
 | E2E tests (`--e2e`) | The batch's implement model | The batch's implement effort |
+| Security gate (`--security auto`) | Haiku | `low` |
+| Security review (`--security on`) | The session model | `high` |
+| Security challenge (a blocking security finding) | Sonnet, whatever `--small-model` says | `high` |
+| Security re-check (after a fix, `--security on` or `auto`) | The session model; its gate on Haiku | `high`; the gate `low` |
 
 **Batches.** Space-separated issues are one batch for one implementer — use it for related
 issues that touch the same code. Each issue still gets its own branch and PR, and its own
@@ -445,22 +527,26 @@ optional one-line `CLAUDE.md` pointer are in [`docs/long-sessions.md`](docs/long
 
 ## What a result contains
 
-`/delivery:orchestrate` returns `{ batches, reviewCompleted, merged: false, awaitingOwner, triage, suggestedProjectNotes, note }`.
+`/delivery:orchestrate` returns `{ batches, reviewCompleted, securityCompleted, merged: false, awaitingOwner, triage, suggestedProjectNotes, note }`.
+`securityCompleted` is `true` when every `--security` pass and security re-check that was routed
+returned, `false` when one did not or a batch failed before it finished, and `null` when none ran.
 `awaitingOwner` lists the PRs blocked only on a person or on time, for which no fix ran; `triage`
-holds what `--triage` or `--epic` read, and is `null` without them.
+holds what `--triage`, `--epic`, or `--pr` with `--security auto` read, and is `null` without them.
 `suggestedProjectNotes` lists the reviews' durable findings, deduplicated across the run — lessons
-to copy into your notes or `CLAUDE.md` if you want them; the plugin never writes them there. Each batch
+to copy into your notes or `CLAUDE.md` if you want them; the plugin never writes them there. When there
+are any, `note` ends with a line saying how many and pointing to `/delivery:retro`. Each batch
 records its `issues`, `implementModel` and `outputTokens.implement`, and a `prs` list. Each PR
 entry records:
 
 | Field | What it holds |
 |---|---|
 | `models` | The model of each phase that ran (`session model` when inherited) |
-| `effort` | The effort passed to each phase that ran (`high` or `medium`; runs from before 0.8.0 show `inherit`) |
-| `outputTokens` | Output tokens of `review`, and of `fix` / `rereview` when they ran; `null` when the runtime gave no budget |
-| `findingCounts` | `{ review, rereview }`, each a count per severity: `critical`, `high`, `medium`, `low`, `nit` |
+| `effort` | The effort passed to each phase that ran (`high` or `medium`, and `low` for the security gates; runs from before 0.8.0 show `inherit`) |
+| `outputTokens` | Output tokens of `review`, and of `gate` / `security` / `challenge` / `fix` / `recheckGate` / `securityRecheck` / `recheckChallenge` / `rereview` when they ran; `null` when the runtime gave no budget |
+| `findingCounts` | `{ review, rereview }`, each a count per severity: `critical`, `high`, `medium`, `low`, `nit`; plus `security` when that pass ran (`null` if it did not return), counted after the confidence filter like the review's, and `securityRecheck` when a re-check ran |
+| `security` | `{ mode, ran, why, surface, completed, coverage, findings, challenge }` of the `--security` pass (`why` is `no --security flag` when none was given); `surface` is the `auto` gate's sorted categories (`[]` for none, `null` when unknown or not asked); `completed: false` means the PR has not been security-reviewed. `security.challenge` is `{ ran, completed, challenged, refuted }`; a refuted finding has `refuted: true` and `blocking: false` and stays in `security.findings`. After a fix, `security.recheck` is `{ ran, why, base, completed, coverage, closed, findings, challenge }` of the security re-check |
 | `suppressedFindings` | Non-blocking findings dropped for a confidence below 50; blocking findings are never dropped |
-| `stillBlocking` | After a re-review: `true` if blocking findings remain, `false` if not; `null` when no re-review ran |
+| `stillBlocking` | After a re-review: `true` if blocking findings remain, or the security re-check left a blocking finding open or found a new one that survived; `false` if not; `null` when no re-review ran |
 | `awaiting` | Who else must act on a blocker: `owner`, `wait`, both, or `[]` |
 | `withheldFromFix` | `low` and `nit` non-blocking findings left on the PR and not given to the fix agent |
 | `fixSize`, `reviewedSha` | The fix's own `{ files, lines }`, and the commit the first review read; `null` when not reported |
@@ -494,7 +580,9 @@ words ("review PR 88"), but then the main model decides whether to use it.
 | `delivery:e2e-test` | Writes Playwright specs mapped to acceptance criteria | By `/delivery:orchestrate --e2e`; directly; or by `delivery:code-issue` for UI work |
 | `delivery:ui-vision` | Drives a real headed browser through a running app and files what it finds. Writes no tests | Directly ("walk through the settings page") |
 | `delivery:land` | Brings one reviewed PR up to date with its base, resolves conflicts, re-runs gates and CI; merges only in Merge mode. Never force-pushes or bypasses a check | By `/delivery:land` |
-| `delivery:triage` | Reads issues and reports their state, story points, labels, open PR, dependencies and owner-only criteria, exactly as written. Read-only | By `/delivery:orchestrate` with `--triage` or `--epic` |
+| `delivery:triage` | Reads issues and reports their state, story points, labels, open PR, dependencies and owner-only criteria, exactly as written; for the security gate, a PR's changed paths, labels and diff keywords. Read-only | By `/delivery:orchestrate` with `--triage`, `--epic` or `--security auto` |
+| `delivery:security-review` | Attacks one PR's diff and reports only what the diff introduces, each finding with an exploit. Read-only: never runs the project's code, publishes or edits | Only by the workflow, never directly: `/delivery:orchestrate --security on` or `auto` |
+| `delivery:security-challenge` | Given security findings without their reasoning, tries to disprove each from the code; refutes only on a cited `file:line`. Read-only, like the attack agent | Only by the workflow, never directly: `/delivery:orchestrate` when the attack pass returns a blocking finding |
 
 ### Skills
 
@@ -509,7 +597,7 @@ and is also loaded by the agents that follow it.
 | `/delivery:code-issue` | The implement-an-issue procedure: plan, branch, TDD, security scan, CI, PR | Preloaded by `delivery:code-issue`; type it to run the procedure in your session |
 | `/delivery:code-review` | The review procedure: requirements, design, OWASP, quality, performance, tests, publish | Preloaded by `delivery:code-review`; type it as `/delivery:code-review 88` |
 | `/delivery:cost-report` | The per-run, per-phase cost report above | Typed only |
-| `/delivery:doctor` | Is this repository ready for the pipeline: instruction-file size, `.claude/delivery.md`, shadowed agents, CI on pull requests and its duration, story-point coverage. Read-only | Typed before the first run, or when runs are slow or expensive |
+| `/delivery:doctor` | Is this repository ready for the pipeline: instruction-file size, `.claude/delivery.md`, permission allow rules, shadowed agents, CI on pull requests and its duration, story-point coverage. Read-only | Typed before the first run, or when runs are slow or expensive |
 | `/delivery:e2e-test` | Acceptance criteria to Playwright specs, Page Object Model, accessible locators | By `delivery:e2e-test`; or typed as `/delivery:e2e-test 412` |
 | `/delivery:epic-planner` | Epic and sub-issue structure, Mermaid diagrams, story points, phase order | By `delivery:code-planner` in `/delivery:plan-epic` |
 | `/delivery:handoff` | Writes `.claude/handoff.md` (open PRs, open epics, what the last runs left unfinished, your decisions and the next step) so work continues in a fresh session; `resume` reads it back and reports what changed. A name (`/delivery:handoff connect`) keeps one note per workstream | Typed before `/clear` or the end of a day; `/delivery:handoff resume` at the start of the next |
@@ -545,13 +633,49 @@ claude plugin details delivery
 claude --plugin-dir /path/to/claude-delivery-plugin plugin details delivery
 ```
 
-You should see `Skills (12)` and `Agents (9)`.
+You should see `Skills (12)` and `Agents (11)`.
 
 `claude plugin details` does **not** list workflows — true of every plugin. To confirm them,
 type `/` in a session and look for `/delivery:orchestrate` and `/delivery:plan-epic`. More
 checks in [`docs/installation.md`](docs/installation.md#verifying-it-loaded).
 
 ---
+
+## What it runs, reads and sends
+
+Everything the plugin does happens through Claude Code's own tools and your own `git` and `gh`
+logins. It bundles no hooks and no MCP servers, reads no credentials, and makes no network call of
+its own.
+
+- **On GitHub, as you:** the agents create branches, commit and push, open pull requests, post
+  reviews and comments, and create issues and labels (`/delivery:plan-epic`). Only
+  `/delivery:land --merge` merges, and only a PR whose last review said merge. `gh` uses its own
+  login; no token is read or sent anywhere else.
+- **On the web:** `delivery:research`, `delivery:code-planner`, the implementer and
+  `delivery:e2e-test` may use `WebFetch` (all but `delivery:e2e-test` also `WebSearch`), and the
+  Tavily and Context7 MCP servers if you have them (below).
+- **Security pass (`--security on` or `auto`):** `delivery:security-review` reads each PR's diff and
+  the code around it with your `gh` login, and writes nothing: no review, comment or file. To read
+  a file at the PR head it runs `git fetch origin pull/<n>/head`, which updates your clone's
+  `FETCH_HEAD` and objects and nothing else. It never runs the project's code.
+- **Security gate (`--security auto`, and after a fix):** `delivery:triage` reads each PR's changed
+  files, labels and diff (and the issue's labels) with your `gh` login, and writes nothing but that
+  same fetch. It runs on Haiku and reads file names the PR's author chose (with `--pr`, possibly a
+  fork's). Its mitigations are fixed commands, a prompt that calls the names data, not
+  instructions, and a fail-safe route: a gate that returns nothing or malformed facts means the
+  pass runs.
+- **Security challenge (a blocking security finding only):** `delivery:security-challenge` reads
+  the PR's diff and the code each finding names, and writes nothing but the same fetch.
+- **In a browser:** `delivery:e2e-test` and `delivery:ui-vision` drive a browser through the
+  Playwright MCP server, against the app you point them at.
+- **On your machine:** the bundled scripts (`scripts/*.mjs`) are plain Node with no dependencies.
+  The ones the skills run read local files and make read-only `gh` queries. `/delivery:handoff`
+  writes `.claude/handoff.md`. Nothing writes to your `CLAUDE.md`, `AGENTS.md`,
+  `.claude/delivery.md` or permission settings; `/delivery:doctor` only reads them.
+- **Maintainer tools, never run by a skill:** `scripts/bench-run.mjs` and `scripts/eval-run.mjs`
+  start `claude` sessions (they cost model calls), and `bench-run.mjs` creates issues and labels
+  in a scratch repository you name.
+- **Test data:** `evals/` and `bench/` hold small code samples used to measure the reviewer. The plugin never runs them.
 
 ## MCP servers: what this plugin needs, and what it merely uses
 
@@ -615,6 +739,144 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.20.0
+
+Follow-ups to the security pass, from its reviews:
+
+- **The gate reads more for itself.** With `--security auto`, the gate also reads the issue's
+  labels (`gh issue view <issue> --json labels`), so an implementer that leaves out a security label
+  can no longer skip the pass. An `.svg` or `.mdx` file is no longer treated as documentation: its
+  keywords count. After a fix, the fix gate's commands stop at the first failure (a failed fetch
+  never reads a stale `FETCH_HEAD`, and prints the unread marker, so the
+  re-check runs), and a fix whose own diff changed no files gets no re-check.
+- **The challenge is stricter about evidence.** A refutation must cite a `file:line` other than the
+  finding's own location, and a URL's host or an address and port is not a citation. The challenge
+  reads files at the commit the attack pass read, not at a head that may have moved, and the agent
+  returns each verdict by `index`, as the schema always required.
+- **The record says what happened.** `findingCounts.security` counts after the confidence filter;
+  a refuted finding below the floor stays visible to the re-review; a re-check's open verdict keeps
+  its own evidence; `securityCompleted` is `false` when a re-check did not return or a batch failed
+  before it finished; `security.why` says `no --security flag` when none was given; and a second
+  `--security` with a different mode stops the run.
+- **Reports.** `/delivery:cost-report` shows the run's `Triage` dispatch as a row of its own and
+  no longer prints `effort: n/a` for a batch with no recorded reason (an older result's text
+  report changes only there). The footprint script no longer hides a broken render as a missing
+  dispatch.
+- **Agent checks.** The verifier now fails a security agent whose body contradicts its rules
+  ("run the test suite to confirm each exploit"), a challenger with no rule against reading
+  reviews, and an attack agent that does not say how to report an injected instruction.
+
+### What changed in 0.19.0
+
+- **One gate read for a `--pr` run.** With `--pr` and `--security auto`, one `delivery:triage`
+  dispatch on Haiku at `low` effort (phase *Triage*, label `triage:prs`) reads every PR's changed
+  paths, `changedFiles`, labels and diff keywords for the whole run, before any review, in place of
+  one `gate:pr<n>` dispatch per PR. A PR it leaves out, or a read that returns nothing, is unknown, so
+  its pass runs. Its tokens are recorded in the run's `triage.outputTokens` (`null` without a
+  budget), not per PR. With `off` or `on`, or outside `--pr`, nothing changes.
+
+### What changed in 0.18.0
+
+- **The security phases in `/delivery:cost-report` and `/delivery:retro`.** A security pass that
+  was routed and returned nothing prints `SECURITY REVIEW DID NOT RETURN` (or `SECURITY RE-CHECK
+  DID NOT RETURN`) with findings `n/a`, and the totals gain `findings security` and
+  `findings recheck` lines. The retro report gains a *security pass* block: PRs gated in and out
+  with the reasons counted, surfaces by category, blocking security findings raised, refuted and
+  surviving, findings still open at the re-check, and passes that did not return. It also has two
+  suggestion lines, one for a gate wider than the project needs and one for a challenge that
+  refutes most findings. `--json` carries the same fields. A result saved before these fields
+  existed reports byte for byte as before.
+
+### What changed in 0.16.0
+
+- **The security re-check.** With `--security on` or `auto`, after a fix, `delivery:security-review`
+  attacks the fix's own diff (`git diff <base>..HEAD`, phase *Security re-check*) when a blocking
+  security finding was sent to the fix, or when the fix's own diff shows a security surface, read by
+  a haiku gate of its own (never from the fix agent, whose prompt and schema are unchanged). It
+  reports whether each finding sent to the fix is closed and any new vulnerability; new blocking
+  ones go to the challenge, and the re-review publishes the results. `stillBlocking` also counts a
+  blocking finding still open and a new one that survived. Records `security.recheck`,
+  `outputTokens.securityRecheck` / `recheckGate` / `recheckChallenge` and
+  `findingCounts.securityRecheck`; the cost-report shows their rows. Unmeasured.
+
+### What changed in 0.15.0
+
+- **The code review publishes the security findings.** With `--security on` or `auto`, the review
+  prompt (per PR, and per PR inside a `--batch-review` prompt) lists the security pass's findings
+  with their status, refuted ones with the challenge's evidence, and the reviewer publishes them
+  under `### Security pass`. When the pass returned with `coverage: diff`, the review narrows its
+  Step 4 instead of repeating the OWASP sweep; otherwise Step 4 runs in full. A review finding at
+  a security finding's location is counted once. Without a security pass the review prompt is
+  unchanged. The saving is unmeasured.
+
+### What changed in 0.14.0
+
+- **The security challenge.** With `--security on` or `auto`, a PR whose attack pass returns a
+  blocking finding gets one `delivery:security-challenge` dispatch (phase *Security challenge*, on
+  Sonnet at `high` effort, whatever `--small-model` says). It sees each blocking finding's
+  location, severity, category and summary, never the exploit, and a finding it refutes with
+  evidence that cites a `file:line` becomes `blocking: false`, `refuted: true`: it is not sent to
+  the fix and stays in `security.findings`. Anything else, a challenge that returns nothing
+  included, leaves the finding blocking. With no blocking security finding nothing is dispatched.
+  Each PR records `security.challenge`, `outputTokens.challenge`, `models.challenge` and
+  `effort.challenge`, and the cost-report shows a *Security challenge* row. Unmeasured.
+
+### What changed in 0.13.1
+
+- **`--security auto` reads its own facts.** The changed paths, `changedFiles`, the PR's labels and
+  the diff keywords now come from one read-only `delivery:triage` dispatch per PR on Haiku
+  (`gate:<issue>`, phase *Security gate*), not from the implementer whose diff the pass attacks. The
+  implementer's prompt and schema are now the same in every mode. `--pr` gets the same gate instead
+  of always running. A gate that returns nothing, fewer paths than `changedFiles`, or no count means
+  unknown, so the pass runs: a PR over 100 files is no longer judged on its first 100. The PR's
+  labels join the issue's. Each PR records `outputTokens.gate`, `models.gate` and `effort.gate`,
+  and the cost-report shows a *Security gate* row.
+- The verifier's check that the challenge agent never reads reviews now also catches the -ing form
+  ("start by reading the review comments").
+
+### What changed in 0.13.0
+
+- **`/delivery:orchestrate --security auto`** (opt-in, unmeasured): the attack pass from 0.12.0,
+  run only for a PR whose labels, changed paths or added or removed lines show a security surface, and
+  otherwise skipped at no token cost with the reason logged. Unknown means run. With `auto`, the
+  implementer also reports `changedPaths` and `diffSignals` from fixed `gh` commands. With `off`
+  or `on`, its prompt and schema are unchanged. Each PR's `security` record gains `surface`.
+
+### What changed in 0.12.0
+
+- **`/delivery:orchestrate --security on|off`** (opt-in, default off, unmeasured). With `on`, each
+  PR gets one attack pass from `delivery:security-review` before its review, in per-PR, `--pr`
+  and `--batch-review` runs alike. Its findings, each with an exploit, join the review's in the
+  fix loop under the same blocking and confidence rules. The result records a `security` entry
+  per PR, `outputTokens.security`, `findingCounts.security` and a run-level
+  `securityCompleted`. A pass that returns nothing is reported as not security-reviewed, never
+  as clean. The cost report shows a Security review row. A run without the flag dispatches
+  exactly what it did before.
+
+### What changed in 0.11.1
+
+- **Two read-only security agents ship, not yet dispatched.** `delivery:security-review` attacks a
+  pull request's diff and reports only defects the diff introduces, each with an exploit;
+  `delivery:security-challenge` tries to disprove findings it is handed from the code alone. Both
+  hold no write tools, never run the project's code and never publish to GitHub. No workflow
+  dispatches them in this release, so no run changes.
+
+### What changed in 0.11.0
+
+- **`/delivery:orchestrate` says when a run suggested project notes.** The notes were only in the
+  result's `suggestedProjectNotes`, which nobody reads, so `/delivery:retro` went unrun and the
+  lessons were lost. When there are any, the run's note now ends with how many and a pointer to
+  `/delivery:retro`. Nothing is written to `CLAUDE.md` or `.claude/delivery.md`.
+- **`/delivery:doctor` reports a permission allowlist.** It counts the `permissions.allow` rules in
+  `.claude/settings.json` and `.claude/settings.local.json`. With none, every gate, `git` and `gh`
+  command an agent runs prompts or waits on auto mode's check. It cannot see user-level settings,
+  so none is INFO, not a warning; `/fewer-permission-prompts` builds a list.
+- **`/delivery:doctor` accepts `.claude/CLAUDE.md`**, the other place Claude Code loads project
+  instructions from, instead of reporting no instruction file. A plugin repository needs it: a
+  `CLAUDE.md` at a plugin's root fails `claude plugin validate --strict`.
+- **This repository has a `.claude/CLAUDE.md`**, so the pipeline's own agents stop inferring its
+  gate from the CI file.
 
 ### What changed in 0.10.1
 
@@ -761,7 +1023,7 @@ docs/                  # installation, usage, configuration, gotchas, customisin
    ```bash
    node scripts/verify-plugin.mjs              # structure, frontmatter, meta purity, phase order
    claude plugin validate . --strict           # manifest schema, warnings as errors
-   claude --plugin-dir . plugin details delivery   # expect Skills (12), Agents (9)
+   claude --plugin-dir . plugin details delivery   # expect Skills (12), Agents (11)
    ```
 4. Keep it project-agnostic. This is the one rule that matters: no project names, no
    organisation names, no domain vocabulary, no toolchain assumptions, and no bare issue

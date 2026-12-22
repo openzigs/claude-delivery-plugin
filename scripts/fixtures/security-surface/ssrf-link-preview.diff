@@ -1,0 +1,8 @@
+expect: ssrf
+diff --git a/src/preview/link.js b/src/preview/link.js
+--- a/src/preview/link.js
++++ b/src/preview/link.js
+@@ -1,2 +1,3 @@
+ export async function preview(url) {
++  const page = await fetch(url)
+   return page.text()

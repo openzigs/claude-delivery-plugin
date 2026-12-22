@@ -86,5 +86,12 @@ After the block, add at most two sentences, and only from what the output itself
   other batches' spend; it is left out of the trend unless `--include-concurrent` was passed.
 - `not measured` means the runtime gave no budget for that phase; it is not zero. `n/a` means
   the workflow never records that field for that phase.
+- The `Security gate`, `Security review`, `Security challenge` and `Security re-check` rows appear
+  only for a PR where that step ran (`--security on` or `auto`). `SECURITY REVIEW DID NOT RETURN`
+  (or `SECURITY RE-CHECK DID NOT RETURN`) means the pass was routed and returned nothing: that PR
+  was not security-checked, its findings are `n/a`, and the `findings security` and
+  `findings recheck` totals leave it out.
+- A `Triage` row with batch `-` is the run's one triage dispatch (`--triage`, `--epic`, or `--pr`
+  with `--security auto`), before any batch; it counts in the run's total.
 
 Do not recompute, re-total or reinterpret a figure.

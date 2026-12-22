@@ -1,0 +1,7 @@
+expect: crypto
+diff --git a/src/ids.js b/src/ids.js
+--- a/src/ids.js
++++ b/src/ids.js
+@@ -1,1 +1,1 @@
+-export const nextId = (n) => n + 1
++export const nextId = () => Math.random().toString(36).slice(2)
