@@ -15,6 +15,10 @@
 // --head when the base is absent, all zeros (a first push), not a commit the clone holds, or
 // --forced true. The clone must hold the history: CI unshallows it first (verify.yml).
 //
+// It also reads PR_TITLE, the pull request's title: a squash merge of several commits makes the
+// title a commit subject. CI runs again when the title is edited. Text typed into the merge form
+// itself is seen only by the push run, when it is already in history.
+//
 // The terms are NOT in this repository: a published list of banned words is the disclosure
 // the check exists to prevent. They come from PRIVATE_TERMS (a repository secret in CI; one
 // term a line, `#` starts a comment, a leading `=` forces a whole-token match) or, locally,
@@ -25,9 +29,10 @@
 // run of whole tokens, so it cannot fire inside an ordinary word. Text and term are each split
 // three ways, and any pairing may match: at non-alphanumerics alone (`AcQ` is `acq`), also at
 // camelCase joins (`zqHost` holds `zq`), and also where capitals run into lower case (`ZQhost`
-// holds `zq`). No RegExp is built from a term.
+// holds `zq`). No RegExp is built from a term. A list line with no ASCII letter or digit cannot be
+// matched at all: those lines are counted in the output, never shown.
 //
-// A hit prints the commit SHA and the FIELD, never the term or the matched text, and never a
+// A hit prints the commit SHA (a title has none) and the FIELD, never the term or the matched text, and never a
 // trailer key outside a fixed list: the key is text from the commit too, and the Actions log
 // is public.
 //
@@ -52,24 +57,26 @@ const NAMED_TRAILERS = new Map(['Co-authored-by', 'Signed-off-by', 'Reviewed-by'
 
 const collapse = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '')
 const split = (text) => text.toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 0)
-// Every way to cut a text into tokens: see "Matching" above.
+// Every way to cut a text into tokens: see "Matching" above. The lookarounds keep a long run of
+// capitals linear; a greedy `[A-Z]+` before a second class backtracks over the whole run.
 const tokenizations = (text) => {
   const joins = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-  return [text, joins.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2'), joins.replace(/([A-Z]{2,})([a-z])/g, '$1 $2')].map(split)
+  return [text, joins.replace(/(?<=[A-Z])(?=[A-Z][a-z])/g, ' '), joins.replace(/(?<=[A-Z]{2})(?=[a-z])/g, ' ')].map(split)
 }
 
 function parseTerms(raw) {
   const terms = []
+  let dropped = 0
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.replace(/#.*$/, '').trim()
     if (line.length === 0) continue
     const forcedToken = line.startsWith('=')
     const body = forcedToken ? line.slice(1).trim() : line
     const collapsed = collapse(body)
-    if (collapsed.length === 0) continue // would match everything
+    if (collapsed.length === 0) { dropped += 1; continue } // would match everything
     terms.push({ mode: forcedToken || collapsed.length < MIN_COLLAPSED_LENGTH ? 'token' : 'collapsed', collapsed, runs: tokenizations(body) })
   }
-  return terms
+  return { terms, dropped }
 }
 
 function hasTokenRun(tokens, words) {
@@ -125,8 +132,12 @@ if (loaded === null) {
   process.exit(0)
 }
 
-const terms = parseTerms(loaded.raw)
-if (terms.length === 0) fail(`the list in ${loaded.source} has no terms, only comments or blanks: nothing was checked.`)
+const { terms, dropped } = parseTerms(loaded.raw)
+if (dropped > 0) {
+  const message = `${dropped} line(s) of the list hold no ASCII letter or digit and were NOT checked`
+  console.log(process.env.GITHUB_ACTIONS === 'true' ? `::warning::${message}` : message)
+}
+if (terms.length === 0) fail(`the list in ${loaded.source} has no terms that can be matched: nothing was checked.`)
 if (!isCommit(options.head)) fail('--head is not a commit this clone holds.')
 
 const base = options.base.trim()
@@ -166,16 +177,18 @@ for (const record of records) {
   fields.push(['commit message', parts.slice(6).join('\x1f')])
   for (const [field, text] of fields) if (containsTerm(text, terms)) hits.push({ sha, field })
 }
+const title = process.env.PR_TITLE ?? ''
+if (containsTerm(title, terms)) hits.push({ sha: '', field: 'pull request title' })
 
 if (hits.length > 0) {
   console.error('Private terms found in commit identity metadata:\n')
   for (const hit of hits) {
     console.error(`  ${hit.sha}  ${hit.field}`)
-    if (process.env.GITHUB_ACTIONS === 'true') console.error(`::error::commit ${hit.sha}: private term in its ${hit.field}`)
+    if (process.env.GITHUB_ACTIONS === 'true') console.error(hit.sha ? `::error::commit ${hit.sha}: private term in its ${hit.field}` : `::error::private term in the ${hit.field}`)
   }
   console.error('\nThe matched text is deliberately not shown: this log may be public. Rewrite the commit\'s identity ' +
-    'or message (git commit --amend --reset-author, or a rebase) before it reaches main; once it is there, it is history.')
+    'or message (git commit --amend --reset-author, or a rebase), or edit the title, before it reaches main; once it is there, it is history.')
   process.exit(1)
 }
 
-console.log(`check-commit-identity: ${records.length} commit(s) in ${rangeLabel} scanned against ${terms.length} private term(s) from ${loaded.source}, none found.`)
+console.log(`check-commit-identity: ${records.length} commit(s) in ${rangeLabel}${title ? ' and the pull request title' : ''} scanned against ${terms.length} private term(s) from ${loaded.source}, none found.`)

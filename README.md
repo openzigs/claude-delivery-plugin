@@ -1011,6 +1011,7 @@ workflows/
   plan-epic.js
 scripts/
   verify-plugin.mjs    # stdlib-only structural checks; run it before every PR
+  check-commit-identity.mjs # CI runs it first: private terms in commits or the PR title (locally: PRIVATE_TERMS_FILE)
   cost-report.mjs      # the report /delivery:cost-report runs
   eval-run.mjs         # opt-in review eval matrix: tiers x scopes x N runs (costs model calls; never in CI)
   eval-tiers.mjs       # tier table over `claude plugin eval` results: recall spread, batch review, confidence
