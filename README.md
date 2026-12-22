@@ -294,7 +294,8 @@ of the haiku gate read alone
   `--small-model` says), given its location, severity, category and summary only, never the
   exploit. It reads files at the commit the attack pass read, not at a head that may have moved. A
   finding is refuted only when the verdict is `refuted` and its evidence cites a `file:line` other
-  than the finding's own location (a URL's host or an address and port is not one): it then becomes
+  than the finding's own location (the same file by path suffix, with lines that overlap, is its own
+  location; a URL's host or an address and port is not a `file:line`): it then becomes
   `blocking: false` and `refuted: true`, is never sent to the fix, and stays in `security.findings`
   so it is still visible. `stands`, `unsure`, a missing index or no answer at all leave it blocking.
   With no blocking security finding nothing is dispatched. The result records `security.challenge`
@@ -739,6 +740,16 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.20.1
+
+- **A refutation cannot cite the finding back in another form.** The security challenge's evidence
+  is compared with the finding's own location by path suffix and line range, not as a string. For a
+  finding at `src/a.js:10-20`, `a.js:10` and `src/a.js:15` are its own location and no longer
+  refute it.
+- **A root file named like `Dockerfile` can be cited.** `Dockerfile:3` or `Makefile:12` now counts
+  as a `file:line`, so a refutation that rests on one is accepted. Any other bare name with no
+  extension still is not one.
 
 ### What changed in 0.20.0
 

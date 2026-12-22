@@ -318,11 +318,14 @@ It is given each blocking finding's location, severity, category and summary onl
 exploit or the attacker's confidence, so its verdict is its own, and it reads files at the commit
 the attack pass read (`headSha`), not at a head that may have moved since. A finding is
 **refuted** only when its verdict is `refuted` and the evidence cites a `file:line` other than the
-finding's own location: a path with a slash or a file name with an extension, a colon and a line
-number, as in `src/a.js:10`, starting a word, so the host of a URL (`http://api.internal:443`) or
-an address and port (`127.0.0.1:8080`) is not one. A bare host and port shaped like a file name
-(`api.internal:443`) still reads as one. A refuted finding becomes `blocking: false`,
-`refuted: true`, with the evidence as `refutation`; it is never sent to the fix, whatever its
+finding's own location. A `file:line` is a path with a slash, a file name with an extension or a
+capitalised name ending in `file` (`Dockerfile`), then a colon and a line number or range, as in
+`src/a.js:10`, starting a word, so the host of a URL (`http://api.internal:443`) or an address and
+port (`127.0.0.1:8080`) is not one. A bare host and port shaped like a file name
+(`api.internal:443`) still reads as one, and any other bare name with no extension (`LICENSE:3`)
+does not. The own location is matched by path suffix and overlapping lines: for a finding at
+`src/a.js:10-20`, neither `a.js:10` nor `src/a.js:15` refutes it. A refuted finding becomes
+`blocking: false`, `refuted: true`, with the evidence as `refutation`; it is never sent to the fix, whatever its
 severity, and it stays in `security.findings`, so it is still visible. `stands`, `unsure`, a
 missing or out-of-range index, a malformed verdict, or a challenge that returns nothing leave the
 finding blocking: the challenge fails safe. Non-blocking findings are never sent, and with no

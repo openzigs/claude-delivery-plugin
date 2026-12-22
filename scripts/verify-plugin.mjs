@@ -2151,6 +2151,14 @@ for (const file of workflowFiles) {
     r = await run({ argv: '412 ; 413', implement: crashing })
     check(crashedOn === false && r.result.securityCompleted === null && r.result.batches[1].note === 'This batch failed before it finished.',
       'a batch that threw makes securityCompleted false with --security on, and leaves it null with no flag', JSON.stringify([crashedOn, r.result.securityCompleted]))
+    // The same under auto. 412 has no surface, so nothing was routed and only the crash can make it false.
+    const noSurface = { 412: { changedPaths: ['src/cart/total.js'], diffSignals: [] } }
+    r = await run({ argv: '412 ; 413 --security auto', review: withSec(secAnswer([])), implement: crashing, facts: noSurface })
+    const crashedAuto = r.result.securityCompleted
+    const autoRan = pr0(r).security?.ran
+    r = await run({ argv: '412 --security auto', review: withSec(secAnswer([])), facts: noSurface })
+    check(crashedAuto === false && autoRan === false && r.result.securityCompleted === null,
+      'a batch that threw makes securityCompleted false with --security auto too, though no pass was routed; without the crash it is null', JSON.stringify([crashedAuto, autoRan, r.result.securityCompleted]))
     r = await run({ argv: '412' })
     check(r.result.securityCompleted === null && pr0(r).security?.ran === false && !('security' in pr0(r).outputTokens) && !('security' in pr0(r).findingCounts),
       'without the flag no pass is routed: securityCompleted is null and no security tokens or counts are recorded')
@@ -2250,10 +2258,26 @@ for (const file of workflowFiles) {
     // A refutation with no cited line is not one.
     for (const [what, evidence] of [['empty evidence', ''], ['evidence with no file:line', 'the input is validated upstream'], ['a port, not a file', 'localhost:8080 is internal'],
       ['an address and port', '127.0.0.1:8080 is internal'], ['the host of a URL', 'it only calls http://api.internal:443'], ['the finding\'s own location echoed back', 'src/a.js:10 is fine'],
-      ['the own location with ./', 'see ./src/a.js:10']]) {
+      ['the own location with ./', 'see ./src/a.js:10'],
+      ['a bare host and port', 'Localhost:8080 is internal']]) {
       r = await run({ argv: '412 --security on', review: stub([B1], { verdicts: [v(1, 'refuted', evidence)] }) })
       check(pr0(r).security.findings[0].blocking === true && !pr0(r).security.findings[0].refuted && fixOf(r)?.prompt.includes('CH-ONE') && pr0(r).security.challenge.refuted === 0,
         `refuted with ${what} leaves the finding blocking`, JSON.stringify(pr0(r).security.findings[0]))
+    }
+    // The own location is compared by path suffix and by line range, not as a string: these all cite it back.
+    for (const [location, evidence] of [['src/a.js:10', 'a.js:10 is fine'], ['a.js:10', 'src/a.js:10 is fine'], ['./src/a.js:10', 'app/src/a.js:10 is fine'], ['src/a.js:10-20', 'src/a.js:15 is fine'],
+      ['src/a.js:10–20', 'src/a.js:20 is fine'], ['src/a.js:120-30', 'src/a.js:120 is fine'], ['src/a.js:10-20', 'a.js:12-14 is fine'], ['src/a.js:10', 'src/a.js:8-12 is fine'], ['src/a.js:10', 'src/a.js:10-12 is fine'],
+      ['Dockerfile:3', 'Dockerfile:3 is fine'], ['docker/Dockerfile:3', 'Dockerfile:3 is fine']]) {
+      r = await run({ argv: '412 --security on', review: stub([{ ...B1, location }], { verdicts: [v(1, 'refuted', evidence)] }) })
+      check(pr0(r).security.findings[0].blocking === true && !pr0(r).security.findings[0].refuted && fixOf(r)?.prompt.includes('CH-ONE'),
+        `a finding at ${location} is not refuted by "${evidence}": that cites its own location`, `${location} / "${evidence}": ` + JSON.stringify(pr0(r).security.findings[0]))
+    }
+    // Another line or another file is still a citation, and so is a root file named like Dockerfile.
+    for (const [location, evidence] of [['src/a.js:10-20', 'src/a.js:9 escapes q'], ['src/a.js:10-20', 'src/a.js:21 escapes q'], ['src/a.js:10', 'src/a.js:4-8 escapes q'], ['a.js:10', 'src/data.js:10 escapes q'], ['src/data.js:10', 'a.js:10 escapes q'],
+      ['src/a.js:10', 'lib/a.js:10 escapes q'], ['src/a.js:10', 'src/a.js:10 calls src/db.js:22, which binds q'], ['src/a.js:10', 'Dockerfile:3 drops root'], ['Dockerfile:3', 'Makefile:12 never builds it']]) {
+      r = await run({ argv: '412 --security on', review: stub([{ ...B1, location }], { verdicts: [v(1, 'refuted', evidence)] }) })
+      check(pr0(r).security.findings[0].refuted === true && pr0(r).security.findings[0].blocking === false,
+        `a finding at ${location} is refuted by "${evidence}": that cites another location`, `${location} / "${evidence}": ` + JSON.stringify(pr0(r).security.findings[0]))
     }
     // unsure, a missing index, out-of-range and malformed verdicts, a conflicting duplicate: all stay blocking.
     const B3 = { ...B2, location: 'src/d.js:1', summary: 'CH-THREE' }, B4 = { ...B2, location: 'src/e.js:1', summary: 'CH-FOUR' }
