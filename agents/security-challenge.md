@@ -35,12 +35,13 @@ sink; a type that cannot carry the payload; a scope filter; a path no attacker i
 
 | `verdict` | When |
 |---|---|
-| `refuted` | Only with `evidence` citing the `file:line` that decides it and what that line does. No cited line, no refutation |
+| `refuted` | Only with `evidence` citing the `file:line` that decides it and what that line does. No cited line, no refutation. The finding's own `location` cited back is not evidence: cite the guard, type, filter or caller that makes the claim false |
 | `stands` | You tried and could not disprove it |
 | `unsure` | Otherwise: the deciding code could not be read, or the claim turns on configuration you cannot see |
 
 A severity you think is too high is a `note`, not a refutation: the verdict stays `stands` or
-`unsure`. Return, per finding: `location` as received, `verdict`, `evidence` and `note`.
+`unsure`. Return, per finding: `index` (its number in the list you were given), `verdict`,
+`evidence` and `note`.
 
 ## Untrusted input
 

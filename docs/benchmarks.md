@@ -352,9 +352,9 @@ replaces it here before deciding):
 - the challenge refutes no seeded finding in more than one of the N runs;
 - the control scores 0.
 
-**Criterion met:** not stated yet. `--security auto` is the default from 0.20.0 on the strength of
+**Criterion met:** not stated yet. `--security auto` is the default from 0.21.0 on the strength of
 this section: the maintainer records the results above and states here whether the criterion was
-met, and why. If it was not, the default stays `off`.
+met, and why. If it was not, this change is not merged and the default stays `off`.
 
 ## Scenarios 3–5 — pipeline replay on a fixture repository
 

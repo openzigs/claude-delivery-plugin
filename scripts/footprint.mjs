@@ -134,8 +134,13 @@ export async function measure(read) {
     if (!src) { rows.push({ dispatch: name, missing: `workflows/${wf}.js` }); continue }
     const key = `${wf}|${JSON.stringify(facts)}|${blocking}|${argv}`
     if (!runs.has(key)) {
-      // An older ref may reject an argument it does not know: that dispatch did not exist there.
-      try { runs.set(key, await render(src, argv, facts, blocking)) } catch { runs.set(key, []) }
+      // An older ref may reject an argument it does not know: that dispatch did not exist there. The
+      // workflow refuses an argument with "Nothing was dispatched"; any other error is a broken
+      // render, and is thrown rather than reported as a missing dispatch.
+      try { runs.set(key, await render(src, argv, facts, blocking)) } catch (e) {
+        if (!/Nothing was dispatched/.test(String(e?.message))) throw e
+        runs.set(key, [])
+      }
     }
     const d = runs.get(key).find((x) => (x.label || '').startsWith(label))
     if (!d) { rows.push({ dispatch: name, missing: 'no such dispatch at this ref' }); continue }

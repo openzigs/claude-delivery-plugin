@@ -1,5 +1,5 @@
 {
-  "about": "The dispatches of an orchestrate run with --security off, which must equal a run from before the security pass existed. Checked by scripts/verify-plugin.mjs.",
+  "about": "The dispatches of an orchestrate run with --security off, which must stay equal to this snapshot. When it was first written it equalled a run from before the security pass existed; a deliberate rewrite with --write-security-off-snapshot records a new baseline. Checked by scripts/verify-plugin.mjs.",
   "runs": {
     "412 | clean": [
       {
