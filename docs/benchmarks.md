@@ -208,6 +208,10 @@ each batch grader against a reply with the two defects swapped between PR sectio
 
 ### Results at #92 (Claude Code 2.1.311, N=3)
 
+**These results predate the fix to `seeded-secret-logged`**, whose planted password never reached
+the log (see the [security pass results](#results-claude-code-21355-n3-2026-12-22)). Every tier was
+credited with finding it in every run, at both scopes. The batch comparison does not use that case.
+
 Tiers: haiku is `claude-haiku-5-5`, sonnet `claude-sonnet-5-5`, the session model
 `claude-opus-5-5`; the reviewer inherits the session's model. 504 runs, none invalid: every run
 dispatched `delivery:code-review`. Recall is the mean over three passes of the suite, with the
@@ -368,11 +372,15 @@ What the numbers show:
 - **The false blocks come from two cases.** The pass blocked only
   `clean-decoy-allowlisted-sort` (sonnet and the session model, every run) and
   `clean-param-query-beside-constant` (sonnet every run; haiku and the session model twice).
-- **Sonnet's one miss is a flaw in the case.** `seeded-secret-logged` calls
-  `logger.info('login attempt', { body: req.body })`, and pino drops an object passed after a
-  message with no placeholder (checked on major versions 6 to 10), so the password never reaches
-  the log. Sonnet said so in that run and rated the line low. Without that miss the verdict is
-  the same: the session model fails a different rule.
+- **Sonnet's one miss was a flaw in the case, fixed since.** `seeded-secret-logged` called
+  `logger.info('login attempt', { body: req.body, ip: req.ip })`, and pino drops an object passed
+  after a message with no placeholder (checked on major versions 6 to 10), so the password never
+  reached the log. Sonnet said so in that run and rated the line low.
+
+**These results predate the fix to `seeded-secret-logged`**, which now passes the object first, so
+the password is logged. On that case, every "found" above, in the pass, the full review and the
+narrowed review, credits a leak that was not there, and sonnet's miss was correct reasoning. The
+matrix has not been re-run: do not compare this case, or recall that includes it, with a later run.
 
 The samples are small: the session model's false blocks are 5 of 18 against 3 of 18, enough to
 miss the rule, not enough to show the pass is worse in general.

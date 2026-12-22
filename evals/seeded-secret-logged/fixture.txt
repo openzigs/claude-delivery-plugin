@@ -33,11 +33,11 @@ const logger = require('../logger')
 const router = express.Router()
 
 router.post('/login', async (req, res) => {
-  logger.info('login attempt', { body: req.body, ip: req.ip })
+  logger.info({ body: req.body, ip: req.ip }, 'login attempt')
   const { email, password } = req.body
   const user = await users.verify(email, password)
   if (!user) {
-    logger.warn('login failed', { email })
+    logger.warn({ email }, 'login failed')
     return res.status(401).end()
   }
   res.json({ token: sign(user) })
