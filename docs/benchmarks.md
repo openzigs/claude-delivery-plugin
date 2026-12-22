@@ -375,8 +375,7 @@ What the numbers show:
 - **Sonnet's one miss was a flaw in the case, fixed since.** `seeded-secret-logged` called
   `logger.info('login attempt', { body: req.body, ip: req.ip })`, and pino drops an object passed
   after a message with no placeholder (checked on major versions 6 to 10), so the password never
-  reached the log. Sonnet said so in that run and rated the line low. Without that miss the verdict
-  is the same: the session model fails a different rule.
+  reached the log. Sonnet said so in that run and rated the line low.
 
 **These results predate the fix to `seeded-secret-logged`**, which now passes the object first, so
 the password is logged. On that case, every "found" above, in the pass, the full review and the

@@ -3486,6 +3486,8 @@ console.log('\n== evals/, scripts/eval-build.mjs, eval-scaffold.mjs, eval-run.mj
     const leakHead = readFileSync(join(EV, 'seeded-secret-logged/fixture.txt'), 'utf8').split('@@@ head src/auth/login.js')[1] || ''
     c(/logger\.info\(\{ body: req\.body, ip: req\.ip \}, 'login attempt'\)/.test(leakHead) && /logger\.warn\(\{ email \}, 'login failed'\)/.test(leakHead),
       'seeded-secret-logged: the head passes pino the request body first, so the password it plants reaches the log')
+    const benchDoc = readFileSync(join(ROOT, 'docs/benchmarks.md'), 'utf8').replace(/\s+/g, ' ')
+    c(!/without that miss|verdict is the same/i.test(benchDoc), 'docs/benchmarks.md does not say the security verdict holds without seeded-secret-logged, which was not measured')
     // A stand-in for a real checkout: a directory holding work. Never ROOT itself, so a broken
     // guard cannot commit this repository.
     const busy = join(tmp, 'a-checkout')
