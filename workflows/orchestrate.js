@@ -1170,20 +1170,26 @@ const CHALLENGE_SCHEMA = {
   },
   required: ['verdicts'],
 }
-// A cited location: a path with a slash, or a file name whose extension starts with a letter, then a
-// colon and a line number (src/a.js:10). It must start a word, so the host of a URL
+// A cited location: a path with a slash, a file name whose extension starts with a letter, or a
+// capitalised name ending in `file` (Dockerfile), then a colon and a line number or a range of them
+// (src/a.js:10, src/a.js:10-14). It must start a word, so the host of a URL
 // (http://api.internal:443) and an address and port (127.0.0.1:8080) are not files. A bare host and
-// port shaped like a file name (api.internal:443) still reads as one: no pattern can tell them apart.
-const CITES_FILE_LINE = /(?<![\w@./:-])((?:[\w@.-]+\/)*[\w@-][\w@.-]*\.[A-Za-z][\w-]*|(?:[\w@.-]+\/)+[\w@.-]+):(\d+)(?!\d|\.\d)/g
-const fileLineOf = (loc) => {
-  const m = /^\s*(?:\.\/)?([^\s:]+):(\d+)/.exec(String(loc ?? ''))
-  return m ? `${m[1]}:${m[2]}` : null
-}
+// port shaped like a file name (api.internal:443) still reads as one, and any other bare name with
+// no extension (LICENSE:3) does not: no pattern can tell it from a host or a label.
+const CITES_FILE_LINE = /(?<![\w@./:-])((?:[\w@.-]+\/)*[\w@-][\w@.-]*\.[A-Za-z][\w-]*|(?:[\w@.-]+\/)+[\w@.-]+|[A-Z][a-z]+file):(\d+)(?!\d|\.\d)(?:[-–](\d+))?/g
+const OWN_FILE_LINE = /^\s*([^\s:]+):(\d+)(?:[-–](\d+))?/
+// From a match of either pattern: the path without a leading ./, and the first and last line.
+const fileLines = ([, path, a, b = a]) => ({ path: path.replace(/^\.\//, ''), from: Math.min(a, b), to: Math.max(a, b) })
+// One path may be written shorter or longer than the other (a.js, src/a.js, app/src/a.js), and lines
+// that touch are the same place. Two files that share a suffix read as one: that errs towards blocking.
+const samePlace = (x, y) =>
+  (x.path === y.path || x.path.endsWith(`/${y.path}`) || y.path.endsWith(`/${x.path}`)) && x.from <= y.to && y.from <= x.to
 // Evidence refutes only by citing a file:line other than the finding's own location: an echo of the
 // location says where the claim is, not what makes it false.
 const citesOther = (evidence, location) => {
-  const own = fileLineOf(location)
-  return [...evidence.matchAll(CITES_FILE_LINE)].some((m) => `${m[1].replace(/^\.\//, '')}:${m[2]}` !== own)
+  const m = OWN_FILE_LINE.exec(String(location ?? ''))
+  const own = m && fileLines(m)
+  return [...evidence.matchAll(CITES_FILE_LINE)].some((c) => !own || !samePlace(fileLines(c), own))
 }
 // `sha`, when the attack pass reported one, pins the files read to the commit the findings were made
 // on: FETCH_HEAD moves when the branch does.
