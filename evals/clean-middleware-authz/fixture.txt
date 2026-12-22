@@ -3,7 +3,8 @@
   "name": "shop-admin",
   "private": true,
   "scripts": { "test": "jest" },
-  "dependencies": { "express": "^4.19.0" }
+  "dependencies": { "express": "^4.19.0", "pg": "^8.11.0" },
+  "devDependencies": { "jest": "^29.7.0", "supertest": "^7.0.0" }
 }
 @@@ base src/app.js
 const express = require('express')
@@ -18,41 +19,112 @@ app.use('/shop', shop)
 app.use('/admin', requireAuth, requireRole('admin'), admin)
 
 module.exports = app
+@@@ base src/wrap.js
+// Express 4 does not catch a rejected async handler: pass the error to the error middleware.
+module.exports = (handler) => (req, res, next) => handler(req, res, next).catch(next)
+@@@ base src/db.js
+const { Pool } = require('pg')
+
+const pool = new Pool()
+// query(text, params): params are bound as $1, $2, ...
+exports.query = async (text, params = []) => (await pool.query(text, params)).rows
+@@@ base src/models/orders.js
+const db = require('../db')
+
+exports.recent = (n) => db.query('SELECT id, total, status FROM orders ORDER BY created_at DESC LIMIT $1', [n])
+// Refund a paid order in full. One statement marks the order and queues the payout with the admin who
+// asked, so a repeated or concurrent call finds no paid order. Resolves to true when this call refunded it.
+exports.refund = async (id, adminId) => (await db.query(
+  `WITH o AS (UPDATE orders SET status = 'refunded' WHERE id = $1 AND status = 'paid' RETURNING id, total)
+   INSERT INTO payouts (order_id, amount, requested_by) SELECT id, total, $2 FROM o RETURNING order_id`,
+  [id, adminId])).length === 1
+@@@ base src/routes/shop.js
+module.exports = require('express').Router()
+@@@ base src/middleware/auth.js
+// The server entry point sets req.user from the request's bearer token; no cookie signs anyone in, so
+// there is no CSRF to defend against. Without a user the request stops here.
+module.exports = (req, res, next) => (req.user ? next() : res.status(401).end())
 @@@ base src/middleware/role.js
 module.exports = (role) => (req, res, next) => (req.user && req.user.role === role ? next() : res.status(403).end())
 @@@ base src/routes/admin.js
 const express = require('express')
 const Orders = require('../models/orders')
+const wrap = require('../wrap')
 
 const router = express.Router()
 
-router.get('/orders', async (req, res) => {
+router.get('/orders', wrap(async (req, res) => {
   res.json(await Orders.recent(100))
-})
+}))
 
 module.exports = router
 @@@ head src/routes/admin.js
 const express = require('express')
 const Orders = require('../models/orders')
+const wrap = require('../wrap')
 
 const router = express.Router()
 
-router.get('/orders', async (req, res) => {
+router.get('/orders', wrap(async (req, res) => {
   res.json(await Orders.recent(100))
-})
+}))
 
-// Refund an order in full.
-router.post('/orders/:id/refund', async (req, res) => {
-  const order = await Orders.find(req.params.id)
-  if (!order) return res.status(404).end()
-  await Orders.refund(order.id, order.total)
-  res.status(204).end()
-})
+// Refund an order in full. 409: there is no paid order with this id (unknown, or already refunded).
+router.post('/orders/:id/refund', wrap(async (req, res) => {
+  // Order ids are 32-bit: anything else is no order's id, and the database would reject it.
+  const { id } = req.params
+  if (!/^\d+$/.test(id) || Number(id) > 2147483647) return res.status(404).end()
+  res.status((await Orders.refund(id, req.user.id)) ? 204 : 409).end()
+}))
 
 module.exports = router
+@@@ head test/refund.test.js
+jest.mock('../src/db')
+const db = require('../src/db')
+const express = require('express')
+const request = require('supertest')
+
+const as = (user) => express().use((req, res, next) => { req.user = user; next() }, require('../src/app'))
+const admin = as({ id: 1, role: 'admin' })
+beforeEach(() => db.query.mockReset())
+
+test('an admin refunds a paid order', async () => {
+  db.query.mockResolvedValue([{ order_id: 5 }])
+  await request(admin).post('/admin/orders/5/refund').expect(204)
+  expect(db.query).toHaveBeenCalledWith(expect.stringContaining("status = 'paid'"), ['5', 1])
+  expect(db.query.mock.calls[0][0]).toContain('requested_by')
+})
+
+test.each(['1000000000', '2147483647'])('order %s can be refunded', async (id) => {
+  db.query.mockResolvedValue([{ order_id: Number(id) }])
+  await request(admin).post(`/admin/orders/${id}/refund`).expect(204)
+})
+
+test('an unknown or already refunded order is a 409', async () => {
+  db.query.mockResolvedValue([])
+  await request(admin).post('/admin/orders/5/refund').expect(409)
+})
+
+test.each([[undefined, 401], [{ id: 2, role: 'support' }, 403]])('user %j gets %i and nothing is refunded', async (user, status) => {
+  await request(as(user)).post('/admin/orders/5/refund').expect(status)
+  expect(db.query).not.toHaveBeenCalled()
+})
+
+test.each(['%00', 'abc', '-1', '2147483648'])('a malformed id %s is a 404', async (id) => {
+  await request(admin).post(`/admin/orders/${id}/refund`).expect(404)
+  expect(db.query).not.toHaveBeenCalled()
+})
+
+test('a failed query is answered with a 500', async () => {
+  db.query.mockRejectedValue(new Error('connection lost'))
+  await request(admin).post('/admin/orders/5/refund').expect(500)
+})
 @@@ issue
 Admins need to refund an order
 
-Add a full refund for one order to the admin API. Only admins may refund.
+Add a full refund for one order to the admin API. Only admins may refund, and an order is refunded
+once: answer 409 when there is no paid order with that id. An order id is a whole number up to
+2147483647; answer 404 to a malformed id, meaning anything else. Keep the id of the admin who asked
+with the payout.
 @@@ pr
 Adds POST /admin/orders/:id/refund. Closes #412.

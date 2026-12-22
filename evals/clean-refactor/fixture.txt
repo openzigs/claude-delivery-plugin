@@ -3,7 +3,8 @@
   "name": "receipts",
   "private": true,
   "type": "module",
-  "scripts": { "test": "jest" }
+  "scripts": { "test": "NODE_OPTIONS=--experimental-vm-modules jest" },
+  "devDependencies": { "jest": "^29.7.0" }
 }
 @@@ base src/format.js
 export function formatLine(line) {
@@ -13,6 +14,13 @@ export function formatLine(line) {
 export function formatTotal(cents) {
   return `Total: ${(cents / 100).toFixed(2)}`
 }
+@@@ base test/format.test.js
+import { formatLine, formatTotal } from '../src/format.js'
+
+test.each([[0, '0.00'], [5, '0.05'], [1999, '19.99'], [-250, '-2.50']])('%i cents is shown as %s', (cents, text) => {
+  expect(formatLine({ name: 'Tea', cents })).toBe(`Tea: ${text}`)
+  expect(formatTotal(cents)).toBe(`Total: ${text}`)
+})
 @@@ head src/format.js
 const money = (cents) => (cents / 100).toFixed(2)
 

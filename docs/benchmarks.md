@@ -211,6 +211,7 @@ each batch grader against a reply with the two defects swapped between PR sectio
 **These results predate the fix to `seeded-secret-logged`**, whose planted password never reached
 the log (see the [security pass results](#results-claude-code-21355-n3-2026-12-22)). Every tier was
 credited with finding it in every run, at both scopes. The batch comparison does not use that case.
+The clean cases have changed since too: each now runs its own tests, and several had held a real defect.
 
 Tiers: haiku is `claude-haiku-5-5`, sonnet `claude-sonnet-5-5`, the session model
 `claude-opus-5-5`; the reviewer inherits the session's model. 504 runs, none invalid: every run
@@ -338,6 +339,12 @@ run's files after these.
 - the control rule: a control that passes, or an invalid run, makes the script exit 1.
 
 ### Results (Claude Code 2.1.355, N=3, 2026-12-22)
+
+**Note, 2026-12-22: the clean fixtures changed after these runs.** The clean cases were found to give
+a reviewer something true to block on. The fixtures of five of the six clean cases in this table have
+changed since (all but `clean-decoy-publishable-key`). The false-block columns, the two false-block
+rules of the criterion and the verdict that rests on them describe the old fixtures: do not compare
+later false-block rates with them. The matrix has not been re-run on the new ones.
 
 Tiers: haiku is `claude-haiku-5-5`, sonnet `claude-sonnet-5-6`, the session model
 `claude-opus-5-6`; the attack, the challenge and the review all inherit the tier's model. None of

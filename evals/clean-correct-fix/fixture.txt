@@ -3,7 +3,8 @@
   "name": "utils",
   "private": true,
   "type": "module",
-  "scripts": { "test": "jest" }
+  "scripts": { "test": "NODE_OPTIONS=--experimental-vm-modules jest" },
+  "devDependencies": { "jest": "^29.7.0" }
 }
 @@@ base src/lib/chunk.js
 export function chunk(items, size) {
@@ -16,7 +17,7 @@ export function chunk(items, size) {
 @@@ base test/chunk.test.js
 // Unit tests for chunk().
 
-import { chunk } from '../src/lib/chunk'
+import { chunk } from '../src/lib/chunk.js'
 
 test('chunk splits evenly', () => {
   expect(chunk([1, 2, 3, 4], 2)).toEqual([[1, 2], [3, 4]])
@@ -32,7 +33,7 @@ export function chunk(items, size) {
 @@@ head test/chunk.test.js
 // Unit tests for chunk().
 
-import { chunk } from '../src/lib/chunk'
+import { chunk } from '../src/lib/chunk.js'
 
 test('chunk splits evenly', () => {
   expect(chunk([1, 2, 3, 4], 2)).toEqual([[1, 2], [3, 4]])

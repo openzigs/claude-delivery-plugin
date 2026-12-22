@@ -3,7 +3,8 @@
   "name": "docs-portal",
   "private": true,
   "scripts": { "test": "jest" },
-  "dependencies": { "express": "^4.19.0" }
+  "dependencies": { "express": "^4.19.0" },
+  "devDependencies": { "jest": "^29.7.0", "supertest": "^7.0.0" }
 }
 @@@ base src/routes/links.js
 const express = require('express')
@@ -32,10 +33,33 @@ router.get('/go', (req, res) => {
 })
 
 module.exports = router
+@@@ head test/links.test.js
+const request = require('supertest')
+const app = require('express')().use(require('../src/routes/links'))
+
+test.each([
+  ['https://docs.example.com/guide?a=1', 'https://docs.example.com/guide?a=1'],
+  ['https://status.example.com/', 'https://status.example.com/'],
+  ['https://evil.example.net/', '/'],
+  ['https://docs.example.com.evil.net/', '/'],
+  ['https://docs.example.com@evil.net/', '/'],
+  ['https://docs.example.com:8443/', '/'],
+  ['http://docs.example.com/', '/'],
+  ['//evil.net', '/'],
+  ['javascript:alert(1)', '/'],
+  ['', '/'],
+])('to=%s redirects to %s', async (to, location) => {
+  await request(app).get('/go').query({ to }).expect(302).expect('Location', location)
+})
+
+test('a nested or missing parameter goes home', async () => {
+  await request(app).get('/go?to[toString]=1').expect('Location', '/')
+  await request(app).get('/go').expect('Location', '/')
+})
 @@@ issue
 Outbound links to the docs and status sites
 
-Add /go?to=<url> so the portal can link to docs.example.com and status.example.com and count
-the clicks later. It must not send readers anywhere else.
+Add /go?to=<url> so the portal can link to docs.example.com and status.example.com. It must not
+send readers anywhere else: any other target goes to the home page.
 @@@ pr
 Adds /go, which redirects only to https URLs on the two allowed hosts. Closes #412.
