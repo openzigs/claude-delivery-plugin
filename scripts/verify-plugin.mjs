@@ -52,6 +52,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 // the caller's environment has no business reaching a script under test.
 const CHILD_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'SystemRoot', 'SYSTEMROOT', 'USERPROFILE', 'COMSPEC', 'PATHEXT', 'CI']
 const childEnv = (extra = {}) => ({ ...Object.fromEntries(CHILD_ENV_KEYS.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])), ...extra })
+// Most spawns pass no `env` and so inherit process.env: cut that down to the same list, once,
+// before any of them. The canary stands for a caller's token and is checked below. Cleared and
+// refilled, not filtered by name, because Windows enumerates PATH as `Path`.
+process.env.VERIFY_CANARY_INHERITED = 'secret'
+const kept = childEnv()
+for (const k of Object.keys(process.env)) delete process.env[k]
+Object.assign(process.env, kept)
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 let fails = 0
@@ -72,6 +79,23 @@ const UNATTENDED = '**Unattended runs.** When a workflow or another agent dispat
   'decide from the request, the issue and the repository, record the decision and why in your report, and ' +
   'carry on. Those steps apply only when a user invoked you interactively.'
 const squash = (t) => t.replace(/\s+/g, ' ')
+
+// ---------------------------------------------------------------- child environment
+console.log('\n== child process environment ==')
+{
+  const sees = (name, options) => spawnSync(process.execPath, ['-e', `process.stdout.write(String(process.env.${name}))`], { encoding: 'utf8', ...options }).stdout
+  const inherited = sees('VERIFY_CANARY_INHERITED')
+  inherited === 'undefined'
+    ? ok('a child spawned without env cannot see a caller variable outside the allowlist')
+    : bad(`a child spawned without env sees a caller variable outside the allowlist (printed ${inherited})`)
+  // Set after the cut above, so only childEnv's own filter can keep it out.
+  process.env.VERIFY_CANARY_LATE = 'secret'
+  const explicit = sees('VERIFY_CANARY_LATE', { env: childEnv() })
+  explicit === 'undefined'
+    ? ok('a child spawned with childEnv() cannot see a variable outside the allowlist')
+    : bad(`a child spawned with childEnv() sees a variable outside the allowlist (printed ${explicit})`)
+  delete process.env.VERIFY_CANARY_LATE
+}
 
 // ---------------------------------------------------------------- plugin.json
 console.log('\n== .claude-plugin/plugin.json ==')
