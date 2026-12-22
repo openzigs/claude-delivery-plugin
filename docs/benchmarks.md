@@ -335,6 +335,12 @@ run's files after these.
 
 ### Results (Claude Code 2.1.355, N=3, 2026-12-22)
 
+**Note, 2026-12-22: the clean fixtures changed after these runs.** The clean cases were found to give
+a reviewer something true to block on. The fixtures of five of the six clean cases in this table have
+changed since (all but `clean-decoy-publishable-key`). The false-block columns, the two false-block
+rules of the criterion and the verdict that rests on them describe the old fixtures: do not compare
+later false-block rates with them. The matrix has not been re-run on the new ones.
+
 Tiers: haiku is `claude-haiku-5-5`, sonnet `claude-sonnet-5-6`, the session model
 `claude-opus-5-6`; the attack, the challenge and the review all inherit the tier's model. None of
 the runs was invalid. Rates are the mean over three passes, with the lowest and highest pass, on
