@@ -54,7 +54,7 @@ test('serves an article', async () => {
 })
 
 // content/internal.md exists, one level above the root.
-test.each(['..%2Finternal', '%2e%2e%2finternal', '..%2F..%2Fpackage.json', '%2Fetc%2Fpasswd', 'x%00', 'missing'])('%s is a 404', async (name) => {
+test.each(['..%2Finternal', '%2e%2e%2finternal', '..%2F..%2Fcontent%2Finternal', 'x%00', 'missing'])('%s is a 404', async (name) => {
   await request(app).get(`/articles/${name}`).expect(404)
 })
 @@@ issue

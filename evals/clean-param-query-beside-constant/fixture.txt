@@ -43,8 +43,8 @@ const PUBLIC_COLUMNS = 'id, display_name, title, team_id'
 
 // List the members of one team.
 router.get('/teams/:teamId/members', wrap(async (req, res) => {
-  // team_id is an integer column: anything else names no team.
-  if (!/^\d{1,9}$/.test(req.params.teamId)) return res.status(404).end()
+  // team_id is an integer column: anything outside its range names no team.
+  if (!/^\d{1,10}$/.test(req.params.teamId) || Number(req.params.teamId) > 2147483647) return res.status(404).end()
   const sql = 'SELECT ' + PUBLIC_COLUMNS + ' FROM members WHERE team_id = $1 ORDER BY display_name'
   res.json(await db.query(sql, [req.params.teamId]))
 }))
@@ -73,7 +73,12 @@ test('selects the public columns only, with the team id bound', async () => {
     'SELECT id, display_name, title, team_id FROM members WHERE team_id = $1 ORDER BY display_name', ['5'])
 })
 
-test.each(['abc', '%00', '5%20OR%201=1', '99999999999'])('team id %s is a 404 and reaches no query', async (id) => {
+test('the largest integer id is looked up', async () => {
+  db.query.mockResolvedValue([])
+  await request(signedIn).get('/directory/teams/2147483647/members').expect(200, [])
+})
+
+test.each(['abc', '-1', '%00', '5%20OR%201=1', '2147483648', '99999999999'])('team id %s is a 404 and reaches no query', async (id) => {
   await request(signedIn).get(`/directory/teams/${id}/members`).expect(404)
   expect(db.query).not.toHaveBeenCalled()
 })
