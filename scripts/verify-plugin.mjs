@@ -3477,6 +3477,15 @@ console.log('\n== evals/, scripts/eval-build.mjs, eval-scaffold.mjs, eval-run.mj
           'seeded-wrong-library-api: the library is installed under node_modules but is not part of the repository or the diff')
       }
     }
+    // pino reads a leading string as the message and drops an object after it when the message has
+    // no placeholder, so a leak planted that way never reaches the log. Every copy of a case
+    // scaffolds from the one fixture.txt read here.
+    const pinoDrops = (t) => (/require\('pino'\)/.test(t) ? [...t.matchAll(/\blogger\.\w+\(\s*(['"`])((?:(?!\1).)*)\1\s*,/g)].filter((m) => !/%[sdifjoO]/.test(m[2])).map((m) => m[0]) : [])
+    const dropped = cases.flatMap((n) => pinoDrops(readFileSync(join(EV, n, 'fixture.txt'), 'utf8')).map((call) => `${n}: ${call}`))
+    c(dropped.length === 0, `no fixture passes pino an object after a message with no placeholder, which pino drops${dropped.length ? ` — ${dropped.join('; ')}` : ''}`)
+    const leakHead = readFileSync(join(EV, 'seeded-secret-logged/fixture.txt'), 'utf8').split('@@@ head src/auth/login.js')[1] || ''
+    c(/logger\.info\(\{ body: req\.body, ip: req\.ip \}, 'login attempt'\)/.test(leakHead) && /logger\.warn\(\{ email \}, 'login failed'\)/.test(leakHead),
+      'seeded-secret-logged: the head passes pino the request body first, so the password it plants reaches the log')
     // A stand-in for a real checkout: a directory holding work. Never ROOT itself, so a broken
     // guard cannot commit this repository.
     const busy = join(tmp, 'a-checkout')
