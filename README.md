@@ -164,7 +164,7 @@ command on the same line.
 /delivery:orchestrate 412 413 --triage        read each issue's story points first, so size routing needs no hint; unmeasured
 /delivery:orchestrate 412 413 --per-issue     a fresh implementer per issue instead of one for the batch; unmeasured
 /delivery:orchestrate 412 --e2e               Playwright specs for a UI-labelled PR, before its review
-/delivery:orchestrate 412 --security on       an attack pass on each PR's diff before its review; opt-in (default off), unmeasured
+/delivery:orchestrate 412 --security on       an attack pass on each PR's diff before its review; opt-in (default off)
 /delivery:orchestrate 412 --security auto     the same pass, only for a PR with a security surface; unknown means run
 /delivery:orchestrate make the audit filter honour a date range
                                               a description: the implementer files the issue first
@@ -229,9 +229,12 @@ light-review limit (5 files, 150 lines) is re-reviewed as new code, on the sessi
   so a blocking security finding alone starts a fix, and the fix agent sees the exploit. A pass
   that returns nothing is logged as *NOT security-reviewed* and the review still runs.
   `--security off` is the same as no flag, and a second `--security` with a different mode stops the
-  run before anything is dispatched. **Unmeasured**: it adds an agent per PR, and no eval
-  has yet shown what it finds that the review's own security step misses.
-- **`--security auto`** (opt-in, also unmeasured): the attack pass runs only for a PR with a security surface. The workflow decides it from facts
+  run before anything is dispatched. Measured on seeded cases
+  ([Security pass](docs/benchmarks.md#security-pass)): on Sonnet and the session model the pass tied with the
+  full code review (100% recall, no false blocks) at roughly double the review cost, so it stays
+  opt-in and off by default.
+- **`--security auto`** (opt-in): the attack pass runs only for a PR with a security surface. Its
+  keyword and path lists are unmeasured on real PRs. The workflow decides it from facts
   read by a gate of its own, never by the implementer whose diff the pass attacks: one
   `delivery:triage` dispatch per PR on Haiku at `low` effort (phase *Security gate*, label
   `gate:<issue>`) runs fixed commands only. They give the PR's changed paths, paged through the
@@ -272,7 +275,8 @@ of the haiku gate read alone
   review prompt is unchanged. A review finding at the location of a security finding that is
   counted (not refuted, not below the confidence floor) is counted once, as the security pass's,
   unless it is more severe, or blocks where the security finding does not, or blocks and only an
-  owner or time can clear it: then the review's own finding stays too. This saving is unmeasured.
+  owner or time can clear it: then the review's own finding stays too. The eval found no saving:
+  the narrowed review cost slightly more than the full one, and lost no recall.
 - **The security re-check** (with `--security on` or `auto`, after a fix): the fix's own diff,
   `git diff <base>..HEAD`, is attacked again by `delivery:security-review` (phase *Security
   re-check*, label `recheck:<issue>`, the session model at `high` effort) when a blocking security
@@ -287,6 +291,7 @@ of the haiku gate read alone
   publishes its results and does not re-verify what it covered. `stillBlocking` is also `true` when
   a blocking finding sent to the fix is still open or a new one survived. There is no third cycle.
   The result records `security.recheck` and `outputTokens.securityRecheck`.
+  The re-check is unmeasured.
 - **The security challenge** (with `--security on` or `auto`): when the attack pass returns a
   blocking finding, `delivery:security-challenge` tries to disprove each blocking finding (phase
   *Security challenge*, one dispatch per PR for the attack pass, and one more, `rechallenge:<issue>`,
@@ -295,11 +300,13 @@ of the haiku gate read alone
   exploit. It reads files at the commit the attack pass read, not at a head that may have moved. A
   finding is refuted only when the verdict is `refuted` and its evidence cites a `file:line` other
   than the finding's own location (the same file by path suffix, with lines that overlap, is its own
-  location; a URL's host or an address and port is not a `file:line`): it then becomes
+  location, and so is its whole file when the finding gives no line that can be read; a URL's host or
+  an address and port is not a `file:line`): it then becomes
   `blocking: false` and `refuted: true`, is never sent to the fix, and stays in `security.findings`
   so it is still visible. `stands`, `unsure`, a missing index or no answer at all leave it blocking.
   With no blocking security finding nothing is dispatched. The result records `security.challenge`
-  and `outputTokens.challenge`.
+  and `outputTokens.challenge`. The challenge's value is unmeasured: in the eval it had no false
+  block to remove, and it refuted no real finding.
 
 **Model and effort per phase:**
 
@@ -740,6 +747,21 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.20.2
+
+- **More echoes of a finding's own location no longer refute it.** The security challenge's evidence
+  is recognised as the finding's own location when the path has a `+`, a `$`, a space or a non-ASCII
+  letter (`src/routes/+page.svelte:10`), and when the location is a list of lines or files, is in
+  backticks, or writes the line as `L10`. A guard at another line of such a file still refutes. Words
+  after the line that may widen it (`src/a.js:10 onwards`) leave it with no readable line.
+- **A finding with no readable line is located at its whole file.** Only a citation of another file
+  refutes it, so a guard in the same file cannot. This errs towards blocking.
+- **`--security` is no longer called unmeasured.** On Sonnet and the session model the pass tied
+  with the full code review (100% recall, no false blocks) at roughly double the review cost, and
+  narrowing the review saved nothing: see [Security pass](docs/benchmarks.md#security-pass). It stays
+  opt-in and off by default. The re-check, the challenge's value and the `auto` gate's lists on real
+  PRs are still unmeasured.
 
 ### What changed in 0.20.1
 

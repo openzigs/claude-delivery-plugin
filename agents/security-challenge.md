@@ -35,7 +35,7 @@ sink; a type that cannot carry the payload; a scope filter; a path no attacker i
 
 | `verdict` | When |
 |---|---|
-| `refuted` | Only with `evidence` citing the `file:line` that decides it and what that line does. No cited line, no refutation. The finding's own `location` cited back is not evidence, nor is a shorter form of its path or a line range that overlaps it: cite the guard, type, filter or caller that makes the claim false |
+| `refuted` | Only with `evidence` citing the `file:line` that decides it and what that line does. No cited line, no refutation. The finding's own `location` cited back is not evidence, nor is a shorter form of its path or a line range that overlaps it: cite the guard, type, filter or caller that makes the claim false. When it gives no line number, the whole file is its own location: cite another file, or answer `unsure` |
 | `stands` | You tried and could not disprove it |
 | `unsure` | Otherwise: the deciding code could not be read, or the claim turns on configuration you cannot see |
 
