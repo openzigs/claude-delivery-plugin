@@ -2219,6 +2219,103 @@ for (const file of workflowFiles) {
     }
   }
 
+  // --- --security-model: one model for the attack pass, the re-check and both challenges.
+  {
+    const F = (location) => ({ severity: 'high', location, summary: `SM ${location}`, blocking: true, confidence: 90, exploit: 'x', category: 'injection' })
+    // Every security step runs once: the pass and its challenge, then, after the fix, the re-check with a new blocker and its challenge.
+    const review = (o) => (o.label.startsWith('recheck:') ? { findings: [F('src/fix.js:3')], coverage: 'diff', closed: [{ index: 1, closed: true, evidence: 'src/a.js:9' }] }
+      : o.agentType === 'delivery:security-review' ? { findings: [F('src/a.js:10')], coverage: 'diff', headSha: 'abc1234' }
+        : o.agentType === 'delivery:security-challenge' ? { verdicts: [{ index: 1, verdict: 'stands', evidence: 'src/a.js:10' }] }
+          : o.label.startsWith('review:batch:') ? { reviews: [1412, 1413].map((pr) => ({ ...CLEAN_REVIEW, pr })) } : CLEAN_REVIEW)
+    const STEPS = { security: 'security', challenge: 'challenge', recheck: 'securityRecheck', rechallenge: 'recheckChallenge' }
+    const LOGS = [/: security review on (.+?) at high effort/, /: security re-check of the fix's diff on (.+?) at high effort/, /: security challenge of 1 blocking finding\(s\) on (.+?) at high effort/]
+    // { step: the model passed, or null when none was } for one PR's tag; a step that did not run is absent.
+    const stepsOf = (x, tag) => Object.fromEntries(Object.keys(STEPS).flatMap((s) => {
+      const d = x.dispatches.find((y) => y.label === `${s}:${tag}`)
+      return d ? [[s, 'model' in d ? d.model ?? 'a null model' : null]] : []
+    }))
+    const all = (m, c = m) => JSON.stringify({ security: m, challenge: c, recheck: m, rechallenge: c })
+    const cr = await import(join(ROOT, 'scripts/cost-report.mjs'))
+    for (const [flag, m, c] of [['', null, 'sonnet'], [' --security-model sonnet', 'sonnet'], [' --security-model opus', 'opus'], [' --security-model=haiku', 'haiku'],
+      [' --security-model fable', 'fable'], [' --security-model inherit', null], [' --security-model fable --small-model haiku', 'fable'], [' --security-model opus --security-model opus', 'opus']]) {
+      const want = c ?? m, name = (x) => x ?? 'session model'
+      const x = await run({ argv: `412 --security on${flag}`, review })
+      const what = flag ? `"${flag.trim()}"` : 'no --security-model'
+      check(JSON.stringify(stepsOf(x, '412')) === all(m, want),
+        `${what}: the security review and the re-check run on ${name(m)}, and both challenges on ${name(want)}`, `${what}: ${JSON.stringify(stepsOf(x, '412'))}`)
+      const rec = pr0(x).models
+      check(rec.security === name(m) && rec.securityRecheck === name(m) && rec.challenge === name(want) && rec.recheckChallenge === name(want),
+        `${what}: the result's models record names the model of each security step`, `${what}: ${JSON.stringify(rec)}`)
+      const logged = LOGS.map((re) => x.logs.flatMap((l) => re.exec(l)?.[1] ?? []).join())
+      check(JSON.stringify(logged) === JSON.stringify([name(m), name(m), `${name(want)},${name(want)}`]),
+        `${what}: the log line of each security step names its model`, `${what}: ${JSON.stringify(logged)}`)
+      const rows = cr.summarise([{ id: 'sm', data: x.result }]).runs[0].rows
+      const row = (p) => rows.find((y) => y.phase === p)?.model
+      check(row('Security review') === name(m) && row('Security re-check') === name(m) && row('Security challenge') === name(want) && row('Security re-check challenge') === name(want),
+        `${what}: the cost-report rows name the model of each security step`, `${what}: ${JSON.stringify(rows.map((y) => [y.phase, y.model]))}`)
+      check(x.logs.some((l) => /--security-model/.test(l) && /costs more/.test(l) && l.includes(` run on ${name(m)} (`)) === Boolean(flag),
+        `${what}: ${flag ? 'the run logs the chosen model and that a stronger one costs more' : 'no line about the flag is logged'}`)
+    }
+    // Nothing but the security steps follows it.
+    const others = (x) => JSON.stringify(x.dispatches.filter((d) => !Object.keys(STEPS).some((s) => d.label.startsWith(`${s}:`))))
+    const surface = { 412: { changedPaths: ['src/auth/login.js'], diffSignals: ['password'] } }
+    for (const mode of ['on', 'auto']) {
+      const plain = await run({ argv: `412 --security ${mode}`, review, facts: surface })
+      const fable = await run({ argv: `412 --security ${mode} --security-model fable`, review, facts: surface })
+      check(others(plain) === others(fable) && JSON.stringify(stepsOf(fable, '412')) === all('fable') && (mode === 'on' || modelOf(fable.dispatches, 'gate:412') === 'haiku'),
+        `--security ${mode} --security-model fable changes no other dispatch${mode === 'auto' ? ', and the gate stays on haiku' : ''}`)
+    }
+    // Any position, = or a space, with ;, --pr, --epic, --batch-review and a description.
+    for (const [argv, tags] of [['--security-model fable --security on 412', ['412']], ['--security on --security-model=fable 412', ['412']], ['412 --security-model fable 413 --security on', ['412', '413']],
+      ['412 --security-model fable ; 500 --security on', ['412', '500']], ['412 --security on --security-model fable; 500', ['412', '500']], ['412 --security on --security-model=fable;500', ['412', '500']],
+      ['412 413 --batch-review --security on --security-model fable', ['412', '413']],
+      ['--pr 88 --security on --security-model fable', ['pr88']], ['--security-model=fable --pr 88 89 --security on', ['pr88', 'pr89']]]) {
+      const x = await run({ argv, review })
+      const plain = await run({ argv: argv.replace(/--security-model[= ]fable/, ''), review })
+      check(tags.every((t) => JSON.stringify(stepsOf(x, t)) === all('fable')) && JSON.stringify(x.dispatches.map((d) => d.label).sort()) === JSON.stringify(plain.dispatches.map((d) => d.label).sort())
+        && others(x) === others(plain) && !JSON.stringify(x.dispatches).includes('--security-model'),
+      `"${argv}": every security step runs on fable, for the targets the run has without the flag`, `"${argv}": ${x.dispatches.map((d) => `${d.label}=${d.model}`).join()}`)
+    }
+    const epicReview = (o) => (o.label.startsWith('triage') ? { issues: [{ issue: 11, state: 'open', storyPoints: null, labels: [], openPr: null, blockedBy: [], ownerGate: null }] } : review(o))
+    for (const argv of ['--epic 47 --security on --security-model fable', '--security-model=fable --epic 47 --security on']) {
+      const x = await run({ argv, review: epicReview })
+      check(x.dispatches[0]?.label?.startsWith('triage:') && JSON.stringify(stepsOf(x, '11')) === all('fable') && !x.logs.some((l) => /is ignored/.test(l)),
+        `"${argv}": the epic's sub-issue gets every security step on fable, and nothing of the flag is left over`, `"${argv}": ${x.dispatches.map((d) => `${d.label}=${d.model}`).join()} ${x.logs.join(' | ')}`)
+    }
+    const d = await run({ argv: '--security on --security-model fable fix the login page', review })
+    check(d.dispatches[0].prompt.includes('this request: fix the login page end to end'), '--security-model is taken out of a description, not left in it')
+    // What stops the run.
+    const stops = async (argv) => {
+      let threw = null, dispatched = 0
+      try { dispatched = (await run({ argv, review })).dispatches.length } catch (e) { threw = e.message }
+      return { threw: threw ?? '', dispatched }
+    }
+    const NAMES = /--security-model must be one of sonnet, opus, haiku, fable, inherit \(got (.+)\)\. Nothing was dispatched\./
+    for (const [argv, got] of [['412 --security on --security-model gpt-4', '"gpt-4"'], ['412 --security on --security-model', 'no value'], ['412 --security on --security-model=', 'no value'],
+      ['412 --security on --security-model ; 500', 'no value'], ['412 --security on --security-model; 500', 'no value'], ['412 --security on --security-model constructor', '"constructor"'],
+      ['412 --security-model --security on', '"--security"'], ['412 --security on --security-model opus --security-model nope', '"nope"'], ['412 --security on --security-model opus --security-model', 'no value'],
+      ['412 --security-model gpt-4', '"gpt-4"']]) {
+      const s = await stops(argv)
+      check(NAMES.exec(s.threw)?.[1] === got && s.dispatched === 0, `an invalid --security-model ("${argv}") stops the run, lists the names and says it got ${got}`, `"${argv}": ${JSON.stringify(s)}`)
+    }
+    const twice = await stops('412 --security on --security-model opus --security-model fable')
+    check(/more than once with different models \(opus, fable\)/.test(twice.threw) && twice.dispatched === 0, 'two different --security-model values stop the run', JSON.stringify(twice))
+    for (const [argv, why] of [['412 --security-model fable', 'no --security was given'], ['412 --security off --security-model fable', '--security is off'], ['--pr 88 --security-model inherit', 'no --security was given'],
+      ['--epic 47 --security-model opus', 'no --security was given']]) {
+      const s = await stops(argv)
+      check(s.threw.includes(why) && /Add --security on or --security auto/.test(s.threw) && /Nothing was dispatched/.test(s.threw) && s.dispatched === 0,
+        `"${argv}" stops the run and says why: ${why}`, `"${argv}": ${JSON.stringify(s)}`)
+    }
+    const meta = new Function(`"use strict"; return ${extractMeta(src)}`)()
+    const NAMED = '--security-model sonnet|opus|haiku|fable|inherit'
+    const doc = (f) => readFileSync(join(ROOT, f), 'utf8')
+    for (const [f, t] of [['whenToUse', meta.whenToUse], ['README.md', doc('README.md').split(/^## Releases$/m)[0]], ['docs/usage.md', doc('docs/usage.md')], ['docs/customising.md', doc('docs/customising.md')]]) {
+      check((f === 'docs/customising.md' ? /### The security steps' model: `--security-model`/.test(t) : t.includes(NAMED)) && (f === 'docs/usage.md' || /stronger model\*{0,2} costs more/i.test(t)),
+        `${f} documents --security-model${f === 'docs/usage.md' ? '' : ' and that a stronger model costs more'}`)
+    }
+    check((await run({ argv: '' })).logs.some((l) => l.includes(`[${NAMED}]`)), 'the usage line names --security-model')
+  }
+
   // --- The challenge: delivery:security-challenge tries to disprove each blocking security finding,
   // seeing only its location, severity, category and summary. Fail safe: only a refuted verdict
   // citing a file:line demotes a finding, which then stays in the result and leaves the fix prompt.
@@ -2261,7 +2358,7 @@ for (const file of workflowFiles) {
     for (const argv of ['412 --security on', '412 --security on --small-model haiku', '412 --security on --small-model inherit']) {
       r = await run({ argv, review: stub([B1], { verdicts: [] }) })
       check(chOf(r)[0]?.model === 'sonnet' && pr0(r).models.challenge === 'sonnet' && pr0(r).effort.challenge === 'high',
-        `"${argv}": the challenge runs on sonnet at high effort, whatever --small-model says`, JSON.stringify({ model: chOf(r)[0]?.model, models: pr0(r).models }))
+        `"${argv}": the challenge runs on sonnet at high effort, with no --security-model, whatever --small-model says`, JSON.stringify({ model: chOf(r)[0]?.model, models: pr0(r).models }))
     }
     // One refuted with a cited line, one stands.
     r = await run({ argv: '412 --security on', review: stub([B1, B2], { verdicts: [v(1, 'refuted', 'src/db.js:22 passes q through a parameterised query'), v(2, 'stands', 'src/b.js:20 joins the raw name')] }) })

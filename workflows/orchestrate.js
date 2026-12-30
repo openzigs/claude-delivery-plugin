@@ -2,7 +2,7 @@ export const meta = {
   name: 'orchestrate',
   description: 'Run GitHub issues through implement -> review -> fix -> re-review, one PR each',
   whenToUse:
-    'Type /delivery:orchestrate <issue number> to take an issue end to end without naming agents; /delivery:orchestrate 412 413 415 to have one implementer work related issues in turn (one PR each, each reviewed); /delivery:orchestrate 412 413 ; 500 501 to run independent batches concurrently in separate git worktrees. Optional size hint: --points N or --small; --small-model sonnet|inherit|haiku picks the model of the small tier (default sonnet); --small-effort medium|high picks the effort of the small-tier implementer only (default high; medium is unmeasured, for a replay to compare). /delivery:orchestrate --pr 88 89 takes pull requests that already exist through review, fix and re-review with no implement phase. /delivery:orchestrate --epic 47 reads the epic\'s open sub-issues and their dependencies and builds the batches itself. Opt-in and unmeasured: --triage reads each issue\'s story points on haiku first so the size routing applies without a hint; --per-issue gives every issue in a batch its own implementer instead of one shared context; --e2e has delivery:e2e-test add Playwright specs to a UI-labelled PR before its review. Opt-in and measured: --security on|off|auto (default off) gives every PR one attack pass from delivery:security-review before its review, whose findings join the review\'s in the fix loop; auto runs it only where the PR\'s labels, changed paths or added or removed lines show a security surface, or where that is unknown; a blocking security finding is then challenged by delivery:security-challenge, and one it refutes on a cited file:line stops blocking but stays in the result. On sonnet and the session model the pass tied with the full code review (100% recall, no false blocks) at roughly double the review cost: see "Security pass" in the plugin\'s docs/benchmarks.md. After a fix that took a blocking security finding, or whose own diff shows a security surface, a security re-check reads the fix\'s diff alone. Experimental --batch-review reviews a batch of PRs in one review instead of one per PR (cheaper, less independent; ignored for a batch with a risk label). Unlike dispatching an implementer by hand, the review phase cannot be skipped: it is a step in this script rather than something a model has to remember. Works in any repository — the constraints come from the project\'s own CLAUDE.md, not from this file. Stops before merging.',
+    'Type /delivery:orchestrate <issue number> to take an issue end to end without naming agents; /delivery:orchestrate 412 413 415 to have one implementer work related issues in turn (one PR each, each reviewed); /delivery:orchestrate 412 413 ; 500 501 to run independent batches concurrently in separate git worktrees. Optional size hint: --points N or --small; --small-model sonnet|inherit|haiku picks the model of the small tier (default sonnet); --small-effort medium|high picks the effort of the small-tier implementer only (default high; medium is unmeasured, for a replay to compare). /delivery:orchestrate --pr 88 89 takes pull requests that already exist through review, fix and re-review with no implement phase. /delivery:orchestrate --epic 47 reads the epic\'s open sub-issues and their dependencies and builds the batches itself. Opt-in and unmeasured: --triage reads each issue\'s story points on haiku first so the size routing applies without a hint; --per-issue gives every issue in a batch its own implementer instead of one shared context; --e2e has delivery:e2e-test add Playwright specs to a UI-labelled PR before its review. Opt-in and measured: --security on|off|auto (default off) gives every PR one attack pass from delivery:security-review before its review, whose findings join the review\'s in the fix loop; auto runs it only where the PR\'s labels, changed paths or added or removed lines show a security surface, or where that is unknown; a blocking security finding is then challenged by delivery:security-challenge, and one it refutes on a cited file:line stops blocking but stays in the result. On sonnet and the session model the pass tied with the full code review (100% recall, no false blocks) at roughly double the review cost: see "Security pass" in the plugin\'s docs/benchmarks.md. After a fix that took a blocking security finding, or whose own diff shows a security surface, a security re-check reads the fix\'s diff alone. --security-model sonnet|opus|haiku|fable|inherit, with --security on or auto only, picks the model of the security review, its re-check and the challenge (default: the session model, and sonnet for the challenge); a stronger model costs more. Experimental --batch-review reviews a batch of PRs in one review instead of one per PR (cheaper, less independent; ignored for a batch with a risk label). Unlike dispatching an implementer by hand, the review phase cannot be skipped: it is a step in this script rather than something a model has to remember. Works in any repository — the constraints come from the project\'s own CLAUDE.md, not from this file. Stops before merging.',
   phases: [
     { title: 'Triage', detail: 'only with --triage or --epic: delivery:triage reads points, labels and dependencies; with --pr and --security auto, it reads every PR\'s security gate facts in one dispatch' },
     { title: 'Implement', detail: 'delivery:code-issue takes each issue in the batch to a green PR' },
@@ -699,6 +699,38 @@ if (SECURITY_GIVEN) {
       ? `Security review auto (--security auto): a read-only gate on haiku reads each PR's labels, paths and added or removed lines, and the PR gets the attack pass when they show a security surface, or when that is unknown. ${SECURITY_FOUND}; the gate's keyword and path lists are unmeasured on real PRs.`
       : 'Security review off (--security off).')
 }
+// --security-model names one model for every step that judges security: the attack pass, the re-check
+// after a fix, and both challenges. The challenge follows it because a refuted finding stops blocking:
+// a smaller model must not overrule the one the caller chose. Without the flag the first two run on
+// the session model and the challenge on sonnet. The gates stay on haiku: they read facts and judge
+// nothing. The names are the ones the Agent tool's `model` takes (code.claude.com/docs/en/sub-agents,
+// "Choose a model"), plus inherit. Checked like --security: every mention, no silent fallback; and
+// with no pass to run it on it is an error, because the caller expects one. A value ends at `;` too,
+// so the flag can be the last word of a batch.
+const SECURITY_MODELS = { sonnet: SONNET, opus: 'opus', haiku: 'haiku', fable: 'fable', inherit: INHERIT }
+const securityModelMentions = (raw.match(/(?:^|\s)--security-model(?=[\s=;]|$)/g) || []).length
+const securityModelValues = [...raw.matchAll(/(?:^|\s)--security-model(?:=|\s+)([^\s;]+)/g)].map((m) => m[1])
+const badSecurityModel = securityModelValues.find((v) => !Object.prototype.hasOwnProperty.call(SECURITY_MODELS, v))
+if (badSecurityModel !== undefined || securityModelValues.length < securityModelMentions) {
+  throw new Error(
+    `--security-model must be one of ${Object.keys(SECURITY_MODELS).join(', ')} ` +
+      `(got ${badSecurityModel !== undefined ? JSON.stringify(badSecurityModel) : 'no value'}). Nothing was dispatched.`,
+  )
+}
+if (new Set(securityModelValues).size > 1) {
+  throw new Error(`--security-model was given more than once with different models (${securityModelValues.join(', ')}): give it once. Nothing was dispatched.`)
+}
+const SECURITY_MODEL_GIVEN = securityModelValues.length > 0
+if (SECURITY_MODEL_GIVEN && SECURITY === 'off') {
+  throw new Error(
+    `--security-model ${securityModelValues[0]} names the model of a security pass, but ` +
+      `${SECURITY_GIVEN ? '--security is off' : 'no --security was given'}, so none would run. ` +
+      `Add --security on or --security auto, or take --security-model out. Nothing was dispatched.`,
+  )
+}
+const SECURITY_MODEL = SECURITY_MODEL_GIVEN ? SECURITY_MODELS[securityModelValues[0]] : INHERIT
+const CHALLENGE_MODEL = SECURITY_MODEL_GIVEN ? SECURITY_MODEL : SONNET
+if (SECURITY_MODEL_GIVEN) log(`The security review, its re-check after a fix and the security challenge run on ${modelName(SECURITY_MODEL)} (--security-model ${securityModelValues[0]}). A stronger model costs more.`)
 // Whole-run switches added with the 630-run cost pass. Each is off by default, so a run without
 // it dispatches exactly what it did before.
 //   --pr          the numbers are pull requests that already exist: review, fix and re-review
@@ -725,7 +757,7 @@ if (/(?:^|\s)--epic(?=[\s=]|$)/.test(raw) && !epicFlag) {
 }
 const EPIC = epicFlag ? Number(epicFlag[1]) : null
 if (PR_MODE && EPIC != null) throw new Error('--pr and --epic cannot be combined: one names pull requests, the other issues. Nothing was dispatched.')
-const target = raw.replace(/(^|\s)--(?:small-model|small-effort|security)(=|\s+)\S+/g, ' ').replace(/(^|\s)--batch-review(?=\s|$)/g, ' ')
+const target = raw.replace(/(^|\s)--security-model(=|\s+)[^\s;]+/g, ' ').replace(/(^|\s)--(?:small-model|small-effort|security)(=|\s+)\S+/g, ' ').replace(/(^|\s)--batch-review(?=\s|$)/g, ' ')
   .replace(/(^|\s)--epic(=|\s+)#?\d+(?=\s|$)/g, ' ').replace(/(^|\s)--(?:pr|triage|per-issue|e2e)(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim()
 
 const parseSegment = (text) => {
@@ -777,7 +809,7 @@ if (!target && EPIC == null) {
   log(
     'No target given. Usage: /delivery:orchestrate <issue number> [more issue numbers] ' +
       '[; another batch] [--points N | --small] [--small-model sonnet|inherit|haiku] [--small-effort medium|high] ' +
-      '[--triage] [--per-issue] [--e2e] [--batch-review] [--security on|off|auto]  or  /delivery:orchestrate --pr <PR number>...  or  ' +
+      '[--triage] [--per-issue] [--e2e] [--batch-review] [--security on|off|auto] [--security-model sonnet|opus|haiku|fable|inherit]  or  /delivery:orchestrate --pr <PR number>...  or  ' +
       '/delivery:orchestrate --epic <epic number>  or  ' +
         '/delivery:orchestrate <what you want done>',
   )
@@ -1112,13 +1144,13 @@ const securityFor = async (it, iso, read = null) => {
 }
 async function securityPass(it, iso, route) {
   const tag = it.issue ?? `pr${it.pr}`
-  log(`#${tag}: security review on ${modelName(INHERIT)} at ${SECURITY_EFFORT} effort (${route.why}).`)
+  log(`#${tag}: security review on ${modelName(SECURITY_MODEL)} at ${SECURITY_EFFORT} effort (${route.why}).`)
   const [got, tokens] = await metered(() => agent(securityPrompt(it.pr, SECURITY === 'auto' ? route.matchedPaths : []), {
     label: `security:${tag}`,
     phase: 'Security review',
     agentType: 'delivery:security-review',
     schema: SECURITY_SCHEMA,
-    ...modelOpt(INHERIT),
+    ...modelOpt(SECURITY_MODEL),
     ...effortOpt(SECURITY_EFFORT),
     ...iso,
   }))
@@ -1151,9 +1183,8 @@ async function securityPass(it, iso, route) {
 // its verdict is its own), and a finding stops blocking only on a `refuted` verdict whose evidence
 // cites a file:line. Anything else -- stands, unsure, a missing or out-of-range index, a malformed
 // verdict, no answer at all -- leaves it blocking. Non-blocking findings are never sent, and with no
-// blocking finding nothing is dispatched. Sonnet is a fixed choice, not SMALL: --small-model haiku
+// blocking finding nothing is dispatched. It runs on CHALLENGE_MODEL, never SMALL: --small-model haiku
 // must not decide whether a vulnerability is real.
-const CHALLENGE_MODEL = SONNET
 const CHALLENGE_EFFORT = HIGH
 const CHALLENGE_SCHEMA = {
   type: 'object',
@@ -1253,7 +1284,7 @@ async function securityChallenge(it, iso, findings, label = 'challenge', sha = n
     phase: 'Security challenge',
     agentType: 'delivery:security-challenge',
     schema: CHALLENGE_SCHEMA,
-    model: CHALLENGE_MODEL,
+    ...modelOpt(CHALLENGE_MODEL),
     effort: CHALLENGE_EFFORT,
     ...iso,
   }))
@@ -1367,13 +1398,13 @@ async function securityRecheck(it, iso, base, sent) {
     else if (surface.length) why = `the fix's diff has a security surface: ${surface.join(', ')}`
     else return skip(`no security surface in the fix's ${files} changed files`, { gateTokens: tokens })
   }
-  log(`#${tag}: security re-check of the fix's diff on ${modelName(INHERIT)} at ${SECURITY_EFFORT} effort (${why}).`)
+  log(`#${tag}: security re-check of the fix's diff on ${modelName(SECURITY_MODEL)} at ${SECURITY_EFFORT} effort (${why}).`)
   const [got, tokens] = await metered(() => agent(recheckPrompt(it.pr, base, sent), {
     label: `recheck:${tag}`,
     phase: 'Security re-check',
     agentType: 'delivery:security-review',
     schema: RECHECK_SCHEMA,
-    ...modelOpt(INHERIT),
+    ...modelOpt(SECURITY_MODEL),
     ...effortOpt(SECURITY_EFFORT),
     ...iso,
   }))
@@ -1433,7 +1464,7 @@ async function reviewOne(it, lane, implementModel, implementedAt, iso, rules, ba
     outputTokens.gate = sec.gateTokens
   }
   if (security.ran) {
-    models.security = INHERIT
+    models.security = SECURITY_MODEL
     effort.security = SECURITY_EFFORT
     outputTokens.security = sec.tokens
   }
@@ -1616,7 +1647,7 @@ async function reviewOne(it, lane, implementModel, implementedAt, iso, rules, ba
         outputTokens.recheckGate = recheck.gateTokens
       }
       if (recheck.record.ran) {
-        models.securityRecheck = INHERIT
+        models.securityRecheck = SECURITY_MODEL
         effort.securityRecheck = SECURITY_EFFORT
         outputTokens.securityRecheck = recheck.tokens
       }
