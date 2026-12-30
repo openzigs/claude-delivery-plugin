@@ -166,6 +166,8 @@ command on the same line.
 /delivery:orchestrate 412 --e2e               Playwright specs for a UI-labelled PR, before its review
 /delivery:orchestrate 412 --security on       an attack pass on each PR's diff before its review; opt-in (default off)
 /delivery:orchestrate 412 --security auto     the same pass, only for a PR with a security surface; unknown means run
+/delivery:orchestrate 412 --security on --security-model opus
+                                              one model for every security step; a stronger model costs more
 /delivery:orchestrate make the audit filter honour a date range
                                               a description: the implementer files the issue first
 ```
@@ -279,7 +281,7 @@ of the haiku gate read alone
   the narrowed review cost slightly more than the full one, and lost no recall.
 - **The security re-check** (with `--security on` or `auto`, after a fix): the fix's own diff,
   `git diff <base>..HEAD`, is attacked again by `delivery:security-review` (phase *Security
-  re-check*, label `recheck:<issue>`, the session model at `high` effort) when a blocking security
+  re-check*, label `recheck:<issue>`, the session model, or the one `--security-model` names, at `high` effort) when a blocking security
   finding was sent to the fix, or when the fix's own diff shows a security surface. That second
   trigger is read by a haiku gate of its own on the fix's diff (`fixgate:<issue>`), never from the
   fix agent, whose prompt and schema are unchanged. The base is the commit the review read, else
@@ -292,11 +294,20 @@ of the haiku gate read alone
   a blocking finding sent to the fix is still open or a new one survived. There is no third cycle.
   The result records `security.recheck` and `outputTokens.securityRecheck`.
   The re-check is unmeasured.
+- **`--security-model sonnet|opus|haiku|fable|inherit`** (only with `--security on` or `auto`) runs
+  the security review, the security re-check and the security challenge on one model. `inherit` is
+  the session model. The challenge follows it, so a smaller model cannot refute a finding of the
+  model you chose. Without the flag the review and the re-check run on the session model and the
+  challenge on Sonnet. The haiku gates, the code review and the fix do not change. With no
+  `--security`, with `--security off`, or with an unknown or missing value, the run stops before
+  anything is dispatched. **A stronger model costs more**, on every PR the pass runs for. A weaker
+  one also weakens the code review, which leaves out its own security sweep when the pass read the
+  whole diff.
 - **The security challenge** (with `--security on` or `auto`): when the attack pass returns a
   blocking finding, `delivery:security-challenge` tries to disprove each blocking finding (phase
   *Security challenge*, one dispatch per PR for the attack pass, and one more, `rechallenge:<issue>`,
-  for new blocking findings of a security re-check; on Sonnet at `high` effort whatever
-  `--small-model` says), given its location, severity, category and summary only, never the
+  for new blocking findings of a security re-check; on Sonnet, or the model
+  `--security-model` names, at `high` effort whatever `--small-model` says), given its location, severity, category and summary only, never the
   exploit. It reads files at the commit the attack pass read, not at a head that may have moved. A
   finding is refuted only when the verdict is `refuted` and its evidence cites a `file:line` other
   than the finding's own location (the same file by path suffix, with lines that overlap, is its own
@@ -319,9 +330,9 @@ of the haiku gate read alone
 | Triage (`--triage`, `--epic`) | Haiku | `low` |
 | E2E tests (`--e2e`) | The batch's implement model | The batch's implement effort |
 | Security gate (`--security auto`) | Haiku | `low` |
-| Security review (`--security on`) | The session model | `high` |
-| Security challenge (a blocking security finding) | Sonnet, whatever `--small-model` says | `high` |
-| Security re-check (after a fix, `--security on` or `auto`) | The session model; its gate on Haiku | `high`; the gate `low` |
+| Security review (`--security on`) | The session model, or the one `--security-model` names | `high` |
+| Security challenge (a blocking security finding) | Sonnet, or the one `--security-model` names; whatever `--small-model` says | `high` |
+| Security re-check (after a fix, `--security on` or `auto`) | The session model, or the one `--security-model` names; its gate on Haiku | `high`; the gate `low` |
 
 **Batches.** Space-separated issues are one batch for one implementer — use it for related
 issues that touch the same code. Each issue still gets its own branch and PR, and its own
@@ -747,6 +758,22 @@ To fork an agent, override one for a single project or add your own workflow, se
 **Bump `version` in `.claude-plugin/plugin.json` for any change in behaviour.** An update can
 refresh the same version in place, so without a bump two machines can report one version
 while running different code, and nobody can tell which copy produced a result.
+
+### What changed in 0.21.0
+
+- **`--security-model sonnet|opus|haiku|fable|inherit`** picks one model for every security step of a
+  `/delivery:orchestrate` run: the security review, the re-check after a fix, and the challenge, so a
+  smaller model cannot refute a finding of the model you chose. It needs `--security on` or `auto`:
+  without one, or with an unknown or missing value, the run stops before anything is dispatched. The
+  log, each PR's `models` and the cost-report name the model. A stronger model costs more. Without the
+  flag nothing changes.
+- **A flag beside a `;` or `,` is no longer lost.** `412;--security on` was run as a description, with
+  no security pass. `--security`, `--security-model`, `--small-model` and `--small-effort` are now read
+  with a `;` or `,` directly before the flag or after its value. Any other flag beside a `;` or `,`
+  on a line of nothing but numbers, as in `412;--triage`, stops the run with a message. So does a
+  misspelt security option there (`412 --securty on`); in a description it stays text. A description that
+  names one of the four next to a comma (`--security, and`) now stops the run too, as it already did
+  next to a space.
 
 ### What changed in 0.20.2
 

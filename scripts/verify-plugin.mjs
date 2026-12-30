@@ -2219,6 +2219,174 @@ for (const file of workflowFiles) {
     }
   }
 
+  // --- --security-model: one model for the attack pass, the re-check and both challenges.
+  {
+    const F = (location) => ({ severity: 'high', location, summary: `SM ${location}`, blocking: true, confidence: 90, exploit: 'x', category: 'injection' })
+    // Every security step runs once: the pass and its challenge, then, after the fix, the re-check with a new blocker and its challenge.
+    const review = (o) => (o.label.startsWith('recheck:') ? { findings: [F('src/fix.js:3')], coverage: 'diff', closed: [{ index: 1, closed: true, evidence: 'src/a.js:9' }] }
+      : o.agentType === 'delivery:security-review' ? { findings: [F('src/a.js:10')], coverage: 'diff', headSha: 'abc1234' }
+        : o.agentType === 'delivery:security-challenge' ? { verdicts: [{ index: 1, verdict: 'stands', evidence: 'src/a.js:10' }] }
+          : o.label.startsWith('review:batch:') ? { reviews: [1412, 1413].map((pr) => ({ ...CLEAN_REVIEW, pr })) } : CLEAN_REVIEW)
+    const STEPS = { security: 'security', challenge: 'challenge', recheck: 'securityRecheck', rechallenge: 'recheckChallenge' }
+    const LOGS = [/: security review on (.+?) at high effort/, /: security re-check of the fix's diff on (.+?) at high effort/, /: security challenge of 1 blocking finding\(s\) on (.+?) at high effort/]
+    // { step: the model passed, or null when none was } for one PR's tag; a step that did not run is absent.
+    const stepsOf = (x, tag) => Object.fromEntries(Object.keys(STEPS).flatMap((s) => {
+      const d = x.dispatches.find((y) => y.label === `${s}:${tag}`)
+      return d ? [[s, 'model' in d ? d.model ?? 'a null model' : null]] : []
+    }))
+    const all = (m, c = m) => JSON.stringify({ security: m, challenge: c, recheck: m, rechallenge: c })
+    const cr = await import(join(ROOT, 'scripts/cost-report.mjs'))
+    for (const [flag, m, c] of [['', null, 'sonnet'], [' --security-model sonnet', 'sonnet'], [' --security-model opus', 'opus'], [' --security-model=haiku', 'haiku'],
+      [' --security-model fable', 'fable'], [' --security-model inherit', null], [' --security-model fable --small-model haiku', 'fable'], [' --security-model opus --security-model opus', 'opus']]) {
+      const want = c ?? m, name = (x) => x ?? 'session model'
+      const x = await run({ argv: `412 --security on${flag}`, review })
+      const what = flag ? `"${flag.trim()}"` : 'no --security-model'
+      check(JSON.stringify(stepsOf(x, '412')) === all(m, want),
+        `${what}: the security review and the re-check run on ${name(m)}, and both challenges on ${name(want)}`, `${what}: ${JSON.stringify(stepsOf(x, '412'))}`)
+      const rec = pr0(x).models
+      check(rec.security === name(m) && rec.securityRecheck === name(m) && rec.challenge === name(want) && rec.recheckChallenge === name(want),
+        `${what}: the result's models record names the model of each security step`, `${what}: ${JSON.stringify(rec)}`)
+      const logged = LOGS.map((re) => x.logs.flatMap((l) => re.exec(l)?.[1] ?? []).join())
+      check(JSON.stringify(logged) === JSON.stringify([name(m), name(m), `${name(want)},${name(want)}`]),
+        `${what}: the log line of each security step names its model`, `${what}: ${JSON.stringify(logged)}`)
+      const rows = cr.summarise([{ id: 'sm', data: x.result }]).runs[0].rows
+      const row = (p) => rows.find((y) => y.phase === p)?.model
+      check(row('Security review') === name(m) && row('Security re-check') === name(m) && row('Security challenge') === name(want) && row('Security re-check challenge') === name(want),
+        `${what}: the cost-report rows name the model of each security step`, `${what}: ${JSON.stringify(rows.map((y) => [y.phase, y.model]))}`)
+      check(x.logs.some((l) => /--security-model/.test(l) && /costs more/.test(l) && l.includes(` run on ${name(m)} (`)) === Boolean(flag),
+        `${what}: ${flag ? 'the run logs the chosen model and that a stronger one costs more' : 'no line about the flag is logged'}`)
+    }
+    // Nothing but the security steps follows it.
+    const others = (x) => JSON.stringify(x.dispatches.filter((d) => !Object.keys(STEPS).some((s) => d.label.startsWith(`${s}:`))))
+    const surface = { 412: { changedPaths: ['src/auth/login.js'], diffSignals: ['password'] } }
+    for (const mode of ['on', 'auto']) {
+      const plain = await run({ argv: `412 --security ${mode}`, review, facts: surface })
+      const fable = await run({ argv: `412 --security ${mode} --security-model fable`, review, facts: surface })
+      check(others(plain) === others(fable) && JSON.stringify(stepsOf(fable, '412')) === all('fable') && (mode === 'on' || modelOf(fable.dispatches, 'gate:412') === 'haiku'),
+        `--security ${mode} --security-model fable changes no other dispatch${mode === 'auto' ? ', and the gate stays on haiku' : ''}`)
+    }
+    // Every gate reads facts on haiku, whatever the security model: the fix's own gate (a clean pass, then a
+    // review that blocks) and the one read for a --pr run.
+    const cleanPass = (o) => (o.agentType === 'delivery:security-review' ? { findings: [], coverage: 'diff', headSha: 'abc1234' } : BLOCKING_REVIEW)
+    for (const model of ['fable', 'inherit']) {
+      let x = await run({ argv: `412 --security on --security-model ${model}`, review: cleanPass })
+      check(modelOf(x.dispatches, 'fixgate:412') === 'haiku' && pr0(x).models.recheckGate === 'haiku', `--security-model ${model}: the gate on the fix's own diff stays on haiku`, JSON.stringify(pr0(x).models))
+      x = await run({ argv: `--pr 88 --security auto --security-model ${model}`, review })
+      check(modelOf(x.dispatches, 'triage:prs') === 'haiku' && 'security' in stepsOf(x, 'pr88'), `--security-model ${model}: the one gate read of a --pr run stays on haiku`, x.dispatches.map((y) => `${y.label}=${y.model}`).join())
+    }
+    // Any position, = or a space, with ;, --pr, --epic, --batch-review and a description.
+    for (const [argv, tags] of [['--security-model fable --security on 412', ['412']], ['--security on --security-model=fable 412', ['412']], ['412 --security-model fable 413 --security on', ['412', '413']],
+      ['412 --security-model fable ; 500 --security on', ['412', '500']], ['412 --security on --security-model fable; 500', ['412', '500']], ['412 --security on --security-model=fable;500', ['412', '500']],
+      ['412 413 --batch-review --security on --security-model fable', ['412', '413']],
+      ['--pr 88 --security on --security-model fable', ['pr88']], ['--security-model=fable --pr 88 89 --security on', ['pr88', 'pr89']]]) {
+      const x = await run({ argv, review })
+      const plain = await run({ argv: argv.replace(/--security-model[= ]fable/, ''), review })
+      check(tags.every((t) => JSON.stringify(stepsOf(x, t)) === all('fable')) && JSON.stringify(x.dispatches.map((d) => d.label).sort()) === JSON.stringify(plain.dispatches.map((d) => d.label).sort())
+        && others(x) === others(plain) && !JSON.stringify(x.dispatches).includes('--security-model'),
+      `"${argv}": every security step runs on fable, for the targets the run has without the flag`, `"${argv}": ${x.dispatches.map((d) => `${d.label}=${d.model}`).join()}`)
+    }
+    const epicReview = (o) => (o.label.startsWith('triage') ? { issues: [{ issue: 11, state: 'open', storyPoints: null, labels: [], openPr: null, blockedBy: [], ownerGate: null }] } : review(o))
+    for (const argv of ['--epic 47 --security on --security-model fable', '--security-model=fable --epic 47 --security on']) {
+      const x = await run({ argv, review: epicReview })
+      check(x.dispatches[0]?.label?.startsWith('triage:') && JSON.stringify(stepsOf(x, '11')) === all('fable') && !x.logs.some((l) => /is ignored/.test(l)),
+        `"${argv}": the epic's sub-issue gets every security step on fable, and nothing of the flag is left over`, `"${argv}": ${x.dispatches.map((d) => `${d.label}=${d.model}`).join()} ${x.logs.join(' | ')}`)
+    }
+    const d = await run({ argv: '--security on --security-model fable fix the login page', review })
+    check(d.dispatches[0].prompt.includes('this request: fix the login page end to end'), '--security-model is taken out of a description, not left in it')
+    // A ; or , directly before a whole-run flag or after its value is a boundary, for all four flags.
+    const FLAGS = [['--security on', '--security on'], ['--security=auto', '--security auto'], ['--small-model haiku --small', '--small-model haiku --small'], ['--small-model=inherit', '--small-model inherit'],
+      ['--small-effort medium', '--small-effort medium'], ['--security-model fable --security on', '--security-model fable --security on'], ['--security on,--security-model=fable', '--security on --security-model fable']]
+    const same = (x, y) => JSON.stringify([x.dispatches, x.logs, x.result]) === JSON.stringify([y.dispatches, y.logs, y.result])
+    for (const [glued, spaced] of FLAGS) {
+      const forms = [[`412;${glued}`, `412 ${spaced}`], [`412 ;${glued}`, `412 ${spaced}`], [`412,${glued}`, `412 ${spaced}`], [`412 ,${glued} 413`, `412 ${spaced} 413`], [`412 ${glued}, 413`, `412 ${spaced} 413`],
+        [`412 ${glued}; 500`, `412 ${spaced} ; 500`], [`412;${glued} 500`, `412 ; ${spaced} 500`], [`412 ${glued};500`, `412 ${spaced} ; 500`]]
+      // --small is a batch's own hint, read next to a comma or a space: only its ; forms are left out.
+      for (const [a, b] of forms.filter(([a]) => !glued.endsWith('--small') || !a.startsWith('412;') && !a.startsWith('412 ;'))) {
+        const x = await run({ argv: a, review }), y = await run({ argv: b, review })
+        check(same(x, y) && !x.dispatches.some((q) => q.label === 'implement:task'), `"${a}" runs exactly as "${b}"`, `"${a}": ${x.dispatches.map((q) => q.label).join()}`)
+      }
+    }
+    const prose = await run({ argv: 'fix the login page;--security on', review })
+    check('security' in stepsOf(prose, '900') && prose.dispatches[0].prompt.includes('this request: fix the login page') && !prose.dispatches.some((q) => q.prompt.includes('--security')),
+      'a description with ;--security on gets its security pass, and the flag is not left in it', prose.dispatches.map((q) => q.label).join())
+    // What stops the run.
+    const stops = async (argv) => {
+      let threw = null, dispatched = 0
+      try { dispatched = (await run({ argv, review })).dispatches.length } catch (e) { threw = e.message }
+      return { threw: threw ?? '', dispatched }
+    }
+    const NAMES = /--security-model must be one of sonnet, opus, haiku, fable, inherit \(got (.+)\)\. Nothing was dispatched\./
+    for (const [argv, got] of [['412 --security on --security-model gpt-4', '"gpt-4"'], ['412 --security on --security-model', 'no value'], ['412 --security on --security-model=', 'no value'],
+      ['412 --security on --security-model ; 500', 'no value'], ['412 --security on --security-model; 500', 'no value'], ['412 --security on --security-model constructor', '"constructor"'],
+      ['412 --security-model --security on', '"--security"'], ['412 --security on --security-model opus --security-model nope', '"nope"'], ['412 --security on --security-model opus --security-model', 'no value'],
+      ['412 --security-model gpt-4', '"gpt-4"']]) {
+      const s = await stops(argv)
+      check(NAMES.exec(s.threw)?.[1] === got && s.dispatched === 0, `an invalid --security-model ("${argv}") stops the run, lists the names and says it got ${got}`, `"${argv}": ${JSON.stringify(s)}`)
+    }
+    for (const [flag, names] of [['--security', 'on, off, auto'], ['--small-model', 'sonnet, inherit, haiku'], ['--small-effort', 'medium, high'], ['--security-model', 'sonnet, opus, haiku, fable, inherit']]) {
+      for (const argv of [`412;${flag}`, `412 ,${flag}; 500`, `412 ${flag}, 413`, `412 ;${flag}=;500`]) {
+        const s = await stops(argv)
+        check(s.threw.includes(`${flag} must be one of ${names} (got no value). Nothing was dispatched.`) && s.dispatched === 0, `"${argv}" stops the run: ${flag} has no value`, `"${argv}": ${JSON.stringify(s)}`)
+      }
+      const s = await stops(`412;${flag} nope; 500`)
+      check(s.threw.includes('(got "nope")') && s.dispatched === 0, `"412;${flag} nope; 500" stops the run and names the value`, JSON.stringify(s))
+    }
+    // A flag of the other kind is never left beside bare numbers and run as a description.
+    for (const [argv, name] of [['412;--triage', '--triage'], ['88;--pr', '--pr'], ['--pr;88', '--pr'], ['412 --batch-review; 413', '--batch-review'], ['412,--per-issue 413', '--per-issue'], ['412;--e2e', '--e2e'],
+      ['412;--epic 47', '--epic'], ['412;--small', '--small'], ['412 413;--points 2', '--points'], ['412 413;--points=2', '--points'], ['412 ; --small', '--small'],
+      ['--epic 47 ;--e2e', '--e2e'], ['--epic 47 --e2e; --security on', '--e2e'], ['--epic 47 --batch-review, --security on', '--batch-review'], ['--epic 47 --per-issue;', '--per-issue']]) {
+      const s = await stops(argv)
+      check(s.threw.startsWith(`${name} could not be read where it stands in "${argv}"`) && /Nothing was dispatched/.test(s.threw) && s.dispatched === 0, `"${argv}" stops the run: ${name} could not be read`, `"${argv}": ${JSON.stringify(s)}`)
+    }
+    for (const [argv, labels] of [['412,--small', 'implement:412'], ['412 --small;500', 'implement:412,implement:500'], ['412 --points=1;500', 'implement:412,implement:500'], ['--epic 47 --small', 'implement:11'], ['--epic 47 --small; --security on', 'implement:11'],
+      ['412 --points', 'implement:task'], ['412 --small ; 500 --points', 'implement:task'], ['add --security-opt to docker run', 'implement:task'], ['turn --security-headers on in 3 apps', 'implement:task'],
+      ['document --triage,--e2e', 'implement:task'], ['document --triage,--e2e for 412', 'implement:task']]) {
+      const x = await run({ argv, review: epicReview })
+      check(x.dispatches.map((q) => q.label).filter((l) => l.startsWith('implement:')).sort().join() === labels, `"${argv}" still runs, as ${labels}`, x.dispatches.map((q) => q.label).join())
+    }
+    // A size hint with no issue sizes the work described in conversation; its own number is not an issue.
+    for (const hint of ['--points 2', '--points=2', '--small', '--points 2 --triage', '--triage --points 2', '--points 2 --security on', '--security on --points 2']) {
+      const x = await run({ argv: hint, review })
+      check(modelOf(x.dispatches, 'implement:task') === 'sonnet' && ('security' in stepsOf(x, '900')) === hint.includes('--security'), `"${hint}" with no issue implements the conversation's work on the small tier`, `"${hint}": ${x.dispatches.map((q) => `${q.label}=${q.model}`).join()}`)
+    }
+    const five = await run({ argv: '--points 5', review })
+    check(modelOf(five.dispatches, 'implement:task') === null && five.dispatches[0]?.label === 'implement:task', '"--points 5" with no issue implements the conversation\'s work on the session model')
+    // A word after the value's ; or , that is neither a number nor a flag is part of the value, and refused.
+    for (const [argv, flag, got] of [['412 --security on,off', '--security', 'on,off'], ['412 --security=on;off', '--security', 'on;off'], ['412 --security on, off', '--security', 'on, off'], ['--security on,off fix the login page', '--security', 'on,off'],
+      ['412 --small-model haiku,sonnet --small', '--small-model', 'haiku,sonnet'], ['412 --small-effort medium,high', '--small-effort', 'medium,high'], ['412 --security on --security-model fable,opus', '--security-model', 'fable,opus'],
+      ['412 --security on,413x', '--security', 'on,413x'], ['412 --security on,off,413', '--security', 'on,off']]) {
+      const s = await stops(argv)
+      check(s.threw.startsWith(`${flag} must be one of `) && s.threw.includes(`(got ${JSON.stringify(got)})`) && s.dispatched === 0, `"${argv}" stops the run: got ${got}`, `"${argv}": ${JSON.stringify(s)}`)
+    }
+    // A misspelt security option beside nothing but numbers and flags stops the run: its pass would be lost.
+    for (const [argv, name] of [['412 --security-models fable', '--security-models'], ['412 --securty on', '--securty'], ['412;--securty=auto', '--securty'], ['--Security on 412 413', '--Security'], ['412 --security-modle fable --security on', '--security-modle'],
+      ['412 --small --securty on ; 500 --points 2', '--securty'], ['412 --security-models=', '--security-models'], ['--securty on', '--securty'], ['--points 2 --securty', '--securty'], ['412 --security-models fable,opus', '--security-models'],
+      ['--epic 47 --securty on', '--securty'], ['--pr 88 --securty on', '--securty'], ['--securty 412', '--securty']]) {
+      const s = await stops(argv)
+      check(s.threw.startsWith(`${name} is not an option`) && /Nothing was dispatched/.test(s.threw) && s.dispatched === 0, `"${argv}" stops the run: ${name} is not an option`, `"${argv}": ${JSON.stringify(s)}`)
+    }
+    const twice = await stops('412 --security on --security-model opus --security-model fable')
+    check(/more than once with different models \(opus, fable\)/.test(twice.threw) && twice.dispatched === 0, 'two different --security-model values stop the run', JSON.stringify(twice))
+    for (const [argv, why] of [['412 --security-model fable', 'no --security was given'], ['412 --security off --security-model fable', '--security is off'], ['--pr 88 --security-model inherit', 'no --security was given'],
+      ['--epic 47 --security-model opus', 'no --security was given']]) {
+      const s = await stops(argv)
+      check(s.threw.includes(why) && /Add --security on or --security auto/.test(s.threw) && /Nothing was dispatched/.test(s.threw) && s.dispatched === 0,
+        `"${argv}" stops the run and says why: ${why}`, `"${argv}": ${JSON.stringify(s)}`)
+    }
+    const meta = new Function(`"use strict"; return ${extractMeta(src)}`)()
+    const NAMED = '--security-model sonnet|opus|haiku|fable|inherit'
+    const doc = (f) => readFileSync(join(ROOT, f), 'utf8')
+    for (const [f, t] of [['whenToUse', meta.whenToUse], ['README.md', doc('README.md').split(/^## Releases$/m)[0]], ['docs/usage.md', doc('docs/usage.md')], ['docs/customising.md', doc('docs/customising.md')]]) {
+      check((f === 'docs/customising.md' ? /### The security steps' model: `--security-model`/.test(t) : t.includes(NAMED)) && (f === 'docs/usage.md' || /stronger model\*{0,2} costs more/i.test(t)),
+        `${f} documents --security-model${f === 'docs/usage.md' ? '' : ' and that a stronger model costs more'}`)
+    }
+    for (const [f, re] of [['README.md', /recheck:<issue>`, the session model, or the one `--security-model` names,/], ['docs/usage.md', /`recheck:<issue>`[^\n]*\n?[^\n]*`--security-model`/]]) {
+      check(re.test(doc(f)), `${f}: the re-check paragraph says it follows --security-model`)
+    }
+    check(/directly before the flag or after its value/.test(doc('docs/usage.md').replace(/\s+/g, ' ')), 'docs/usage.md says a whole-run flag may touch a ; or ,')
+    check((await run({ argv: '' })).logs.some((l) => l.includes(`[${NAMED}]`)), 'the usage line names --security-model')
+  }
+
   // --- The challenge: delivery:security-challenge tries to disprove each blocking security finding,
   // seeing only its location, severity, category and summary. Fail safe: only a refuted verdict
   // citing a file:line demotes a finding, which then stays in the result and leaves the fix prompt.
@@ -2261,7 +2429,7 @@ for (const file of workflowFiles) {
     for (const argv of ['412 --security on', '412 --security on --small-model haiku', '412 --security on --small-model inherit']) {
       r = await run({ argv, review: stub([B1], { verdicts: [] }) })
       check(chOf(r)[0]?.model === 'sonnet' && pr0(r).models.challenge === 'sonnet' && pr0(r).effort.challenge === 'high',
-        `"${argv}": the challenge runs on sonnet at high effort, whatever --small-model says`, JSON.stringify({ model: chOf(r)[0]?.model, models: pr0(r).models }))
+        `"${argv}": the challenge runs on sonnet at high effort, with no --security-model, whatever --small-model says`, JSON.stringify({ model: chOf(r)[0]?.model, models: pr0(r).models }))
     }
     // One refuted with a cited line, one stands.
     r = await run({ argv: '412 --security on', review: stub([B1, B2], { verdicts: [v(1, 'refuted', 'src/db.js:22 passes q through a parameterised query'), v(2, 'stands', 'src/b.js:20 joins the raw name')] }) })

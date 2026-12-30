@@ -236,6 +236,36 @@ workflow scripts ([plugins reference, "Reference a saved value"](https://code.cl
 [workflows, "Edit a saved script"](https://code.claude.com/docs/en/workflows)). A `userConfig`
 option nothing could read would be a setting that silently does nothing.
 
+### The security steps' model: `--security-model`
+
+With `--security on` or `--security auto`, `--security-model` picks one model for the whole run for
+the three steps that judge security: the security review, the re-check of the fix's diff, and the
+challenge that tries to refute a blocking finding.
+
+| Value | Security review and re-check | Challenge |
+|---|---|---|
+| no flag | the session model | `sonnet` |
+| `sonnet`, `opus`, `haiku`, `fable` | that alias | that alias |
+| `inherit` | the session model (and `CLAUDE_CODE_SUBAGENT_MODEL`, if set) | the same |
+
+```
+/delivery:orchestrate 412 --security on --security-model opus
+```
+
+The challenge follows the choice because a finding it refutes stops blocking: a smaller model must
+not overrule the one you chose. The names are the aliases the Agent tool's `model` takes
+([subagents, "Choose a model"](https://code.claude.com/docs/en/sub-agents)); a full model ID is not
+one of them. The security gates stay on Haiku, since they read facts and judge nothing, and the code
+review, the fix and the re-review keep their own routing.
+
+**A stronger model costs more**, on every PR the pass runs for: once for the review, and again for
+each challenge and re-check. A weaker one also weakens the code review, which leaves out its own
+security sweep when the pass read the whole diff.
+
+The run stops before anything is dispatched when the value is unknown or missing, when the flag is
+given twice with different models, and when no security pass would run (no `--security`, or
+`--security off`).
+
 ### The small tier's effort: `--small-effort`
 
 `--small-effort medium|high` sets the effort of **one** dispatch: the implementer of a

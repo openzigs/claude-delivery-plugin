@@ -246,7 +246,8 @@ Claude Code v2.1.311.
 The run carries on. `/delivery:orchestrate` records in each PR's `models` the model it
 **requested** for each phase, so under a restrictive allowlist that field can name a model the
 phase never ran on. If your organization sets `availableModels`, check that `sonnet` (or the
-`--small-model` you pass) is on it before comparing tiers.
+`--small-model` you pass) is on it before comparing tiers, and that the `--security-model` you pass
+is on it before relying on that model's security pass.
 
 ---
 
