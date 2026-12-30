@@ -769,8 +769,9 @@ while running different code, and nobody can tell which copy produced a result.
   flag nothing changes.
 - **A flag beside a `;` or `,` is no longer lost.** `412;--security on` was run as a description, with
   no security pass. `--security`, `--security-model`, `--small-model` and `--small-effort` are now read
-  with a `;` or `,` directly before the flag or after its value. Any other flag that cannot be read
-  beside nothing but numbers, as in `412;--triage`, stops the run with a message. A description that
+  with a `;` or `,` directly before the flag or after its value. Any other flag beside a `;` or `,`
+  on a line of nothing but numbers, as in `412;--triage`, stops the run with a message. So does a
+  misspelt security option there (`412 --securty on`); in a description it stays text. A description that
   names one of the four next to a comma (`--security, and`) now stops the run too, as it already did
   next to a space.
 

@@ -635,14 +635,18 @@ const raw = (Array.isArray(args) ? args.join(' ') : args ? String(args) : '').tr
 // A `;` or `,` is a boundary on either side, as whitespace is: `412;--security on` and
 // `--security on; 500` are read. A flag seen only after whitespace would be left in the target,
 // and the whole line would run as a description without it.
+// After that `;` or `,` only a number or a flag may follow. Any other word is taken as part of the
+// value, so `--security on,off` is refused as a value and `,off` is never left to run as a request.
+const NUMBER_OR_FLAG = '--|#?\\d+(?=[\\s;,]|$)'
+const VALUE = `[^\\s;,]+(?:[;,]+\\s*(?!${NUMBER_OR_FLAG}|[\\s;,])[^\\s;,]+)*`
 const VALUE_FLAGS = ['security-model', 'security', 'small-model', 'small-effort']
 // Every value given for a flag, in order, and whether any mention of it has none.
 const readFlag = (name) => {
-  const values = [...raw.matchAll(new RegExp(`(?:^|[\\s;,])--${name}(?:=|\\s+)([^\\s;,]+)`, 'g'))].map((m) => m[1])
+  const values = [...raw.matchAll(new RegExp(`(?:^|[\\s;,])--${name}(?:=|\\s+)(${VALUE})`, 'g'))].map((m) => m[1])
   const mentions = (raw.match(new RegExp(`(?:^|[\\s;,])--${name}(?=[\\s=;,]|$)`, 'g')) || []).length
   return { values, missing: values.length < mentions }
 }
-const takeValueFlags = (text) => text.replace(new RegExp(`(^|[\\s;,])--(?:${VALUE_FLAGS.join('|')})(?:=|\\s+)[^\\s;,]+`, 'g'), '$1 ')
+const takeValueFlags = (text) => text.replace(new RegExp(`(^|[\\s;,])--(?:${VALUE_FLAGS.join('|')})(?:=|\\s+)${VALUE}`, 'g'), '$1 ')
 
 // --small-model applies to the whole run, so it is taken out before batches are split. An
 // unknown or missing value stops the run here: a silent fallback would run the small tier on
@@ -793,12 +797,27 @@ const parseSegment = (text) => {
 const segments = target.split(';').map((s) => s.trim()).filter((s) => /[^\s,]/.test(s)).map(parseSegment)
 const allIssues = segments.length > 0 && segments.every((s) => s.issues)
 // The flags with no value, --epic, and the size hints are read next to whitespace only, because a
-// description may name them (`document --triage,--e2e`). Left over beside nothing but numbers, one
-// was meant as a flag, as in `412;--triage`: that stops the run instead of becoming a description.
+// description may name them (`document --triage,--e2e`). Left over touching a `;` or `,` on a line
+// of nothing but numbers, one was meant as a flag, as in `412;--triage`: that stops the run instead
+// of becoming a description. So does a size hint with a batch to itself, as in `412 ; --small`.
 const OTHER_FLAG = /(^|[\s;,])(--(?:pr|epic|triage|per-issue|e2e|batch-review|small|points))(?=[\s=;,]|$)/g
+const NUMBERS = /^[\s;,#\d]*$/
+// A size hint's own number is not an issue: `--points 2` alone sizes the work described in conversation.
+const withoutFlags = (text) => text.replace(/(^|[\s;,])--points(?:=|\s+)\d+(?=[\s;,]|$)/g, '$1 ').replace(OTHER_FLAG, '$1 ')
+// A misspelt security option (`--security-models`, `--securty`) would lose the pass the caller asked
+// for. Beside nothing but numbers and flags it stops the run; in a description it is text, which may
+// name another tool's option (`--security-opt`). The known ones were taken out above.
+const SECURITY_TYPO = new RegExp(`(^|[\\s;,])(--sec[^\\s=;,]*)(?:=(?:${VALUE})?|\\s+(?!${NUMBER_OR_FLAG})${VALUE})?`, 'gi')
+const typos = [...target.matchAll(SECURITY_TYPO)]
+if (typos.length && NUMBERS.test(withoutFlags(target.replace(SECURITY_TYPO, '$1 ')))) {
+  throw new Error(`${typos.map((m) => m[2]).join(', ')} is not an option: the security options are --security on|off|auto and --security-model. Nothing was dispatched.`)
+}
 const leftOver = [...target.matchAll(OTHER_FLAG)]
-const besideNumbers = /^[\s;,#\d]*\d[\s;,#\d]*$/.test(target.replace(OTHER_FLAG, '$1 '))
-if (leftOver.length && (EPIC != null ? leftOver.some((m) => /[;,]/.test(m[1])) : !allIssues && besideNumbers)) {
+const glued = (m) => /[;,]/.test(m[1]) || /[;,]/.test(target.charAt(m.index + m[0].length))
+const hintAlone = segments.some((s) => !s.issues && !s.description)
+const besideNumbers = NUMBERS.test(withoutFlags(target)) && /\d/.test(withoutFlags(target))
+// With --epic the rest of the line is ignored, a size hint included, so there any other one left over is a lost flag.
+if (EPIC != null ? leftOver.some((m) => !/small|points/.test(m[2])) : !allIssues && besideNumbers && (hintAlone || leftOver.some(glued))) {
   throw new Error(`${leftOver.map((m) => m[2]).join(', ')} could not be read where it stands in "${raw}": put a space on both sides of it, and --small or --points N in the batch it belongs to. Nothing was dispatched.`)
 }
 let lanes

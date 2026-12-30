@@ -144,8 +144,11 @@ single-batch run when you are comparing them.
 **Flags beside a `;` or `,`.** `--security`, `--security-model`, `--small-model` and
 `--small-effort` apply to the whole run and are read anywhere on the line, also with a `;` or `,`
 directly before the flag or after its value: `412 --security on; 500` and `412;--security on` both
-work. Put a space on both sides of any other flag. One that cannot be read beside nothing but
-numbers (`412;--triage`) stops the run before anything is dispatched.
+work. Put a space on both sides of any other flag. One beside a `;` or `,` on a line of
+nothing but numbers (`412;--triage`), or on an `--epic` line, stops the run before anything is
+dispatched. So does a list as a value (`--security on,off`), and a misspelt security option on a line
+of nothing but numbers and flags (`412 --securty on`). In a description, a misspelt option is read
+as text, and no security pass runs.
 
 **Batches and concurrency.** Space-separated issues are one batch, worked in order by one
 implementer — a good fit for related issues that touch the same code. Each still gets its

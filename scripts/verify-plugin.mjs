@@ -2333,14 +2333,37 @@ for (const file of workflowFiles) {
     }
     // A flag of the other kind is never left beside bare numbers and run as a description.
     for (const [argv, name] of [['412;--triage', '--triage'], ['88;--pr', '--pr'], ['--pr;88', '--pr'], ['412 --batch-review; 413', '--batch-review'], ['412,--per-issue 413', '--per-issue'], ['412;--e2e', '--e2e'],
-      ['412;--epic 47', '--epic'], ['412;--small', '--small'], ['412 413;--points 2', '--points'], ['--epic 47 ;--e2e', '--e2e']]) {
+      ['412;--epic 47', '--epic'], ['412;--small', '--small'], ['412 413;--points 2', '--points'], ['412 413;--points=2', '--points'], ['412 ; --small', '--small'],
+      ['--epic 47 ;--e2e', '--e2e'], ['--epic 47 --e2e; --security on', '--e2e'], ['--epic 47 --batch-review, --security on', '--batch-review'], ['--epic 47 --per-issue;', '--per-issue']]) {
       const s = await stops(argv)
       check(s.threw.startsWith(`${name} could not be read where it stands in "${argv}"`) && /Nothing was dispatched/.test(s.threw) && s.dispatched === 0, `"${argv}" stops the run: ${name} could not be read`, `"${argv}": ${JSON.stringify(s)}`)
     }
-    for (const [argv, labels] of [['412,--small', 'implement:412'], ['412 --small;500', 'implement:412,implement:500'], ['412 --points=1;500', 'implement:412,implement:500'], ['--epic 47 --small', 'implement:11'],
+    for (const [argv, labels] of [['412,--small', 'implement:412'], ['412 --small;500', 'implement:412,implement:500'], ['412 --points=1;500', 'implement:412,implement:500'], ['--epic 47 --small', 'implement:11'], ['--epic 47 --small; --security on', 'implement:11'],
+      ['412 --points', 'implement:task'], ['412 --small ; 500 --points', 'implement:task'], ['add --security-opt to docker run', 'implement:task'], ['turn --security-headers on in 3 apps', 'implement:task'],
       ['document --triage,--e2e', 'implement:task'], ['document --triage,--e2e for 412', 'implement:task']]) {
       const x = await run({ argv, review: epicReview })
       check(x.dispatches.map((q) => q.label).filter((l) => l.startsWith('implement:')).sort().join() === labels, `"${argv}" still runs, as ${labels}`, x.dispatches.map((q) => q.label).join())
+    }
+    // A size hint with no issue sizes the work described in conversation; its own number is not an issue.
+    for (const hint of ['--points 2', '--points=2', '--small', '--points 2 --triage', '--triage --points 2', '--points 2 --security on', '--security on --points 2']) {
+      const x = await run({ argv: hint, review })
+      check(modelOf(x.dispatches, 'implement:task') === 'sonnet' && ('security' in stepsOf(x, '900')) === hint.includes('--security'), `"${hint}" with no issue implements the conversation's work on the small tier`, `"${hint}": ${x.dispatches.map((q) => `${q.label}=${q.model}`).join()}`)
+    }
+    const five = await run({ argv: '--points 5', review })
+    check(modelOf(five.dispatches, 'implement:task') === null && five.dispatches[0]?.label === 'implement:task', '"--points 5" with no issue implements the conversation\'s work on the session model')
+    // A word after the value's ; or , that is neither a number nor a flag is part of the value, and refused.
+    for (const [argv, flag, got] of [['412 --security on,off', '--security', 'on,off'], ['412 --security=on;off', '--security', 'on;off'], ['412 --security on, off', '--security', 'on, off'], ['--security on,off fix the login page', '--security', 'on,off'],
+      ['412 --small-model haiku,sonnet --small', '--small-model', 'haiku,sonnet'], ['412 --small-effort medium,high', '--small-effort', 'medium,high'], ['412 --security on --security-model fable,opus', '--security-model', 'fable,opus'],
+      ['412 --security on,413x', '--security', 'on,413x'], ['412 --security on,off,413', '--security', 'on,off']]) {
+      const s = await stops(argv)
+      check(s.threw.startsWith(`${flag} must be one of `) && s.threw.includes(`(got ${JSON.stringify(got)})`) && s.dispatched === 0, `"${argv}" stops the run: got ${got}`, `"${argv}": ${JSON.stringify(s)}`)
+    }
+    // A misspelt security option beside nothing but numbers and flags stops the run: its pass would be lost.
+    for (const [argv, name] of [['412 --security-models fable', '--security-models'], ['412 --securty on', '--securty'], ['412;--securty=auto', '--securty'], ['--Security on 412 413', '--Security'], ['412 --security-modle fable --security on', '--security-modle'],
+      ['412 --small --securty on ; 500 --points 2', '--securty'], ['412 --security-models=', '--security-models'], ['--securty on', '--securty'], ['--points 2 --securty', '--securty'], ['412 --security-models fable,opus', '--security-models'],
+      ['--epic 47 --securty on', '--securty'], ['--pr 88 --securty on', '--securty'], ['--securty 412', '--securty']]) {
+      const s = await stops(argv)
+      check(s.threw.startsWith(`${name} is not an option`) && /Nothing was dispatched/.test(s.threw) && s.dispatched === 0, `"${argv}" stops the run: ${name} is not an option`, `"${argv}": ${JSON.stringify(s)}`)
     }
     const twice = await stops('412 --security on --security-model opus --security-model fable')
     check(/more than once with different models \(opus, fable\)/.test(twice.threw) && twice.dispatched === 0, 'two different --security-model values stop the run', JSON.stringify(twice))
