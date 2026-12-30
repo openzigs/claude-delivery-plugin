@@ -141,6 +141,12 @@ it applies none.
 also includes what the other batches spent in the same window. Read token figures from a
 single-batch run when you are comparing them.
 
+**Flags beside a `;` or `,`.** `--security`, `--security-model`, `--small-model` and
+`--small-effort` apply to the whole run and are read anywhere on the line, also with a `;` or `,`
+directly before the flag or after its value: `412 --security on; 500` and `412;--security on` both
+work. Put a space on both sides of any other flag. One that cannot be read beside nothing but
+numbers (`412;--triage`) stops the run before anything is dispatched.
+
 **Batches and concurrency.** Space-separated issues are one batch, worked in order by one
 implementer — a good fit for related issues that touch the same code. Each still gets its
 own branch from the default branch and its own PR (or, if it genuinely depends on an earlier
@@ -271,7 +277,7 @@ ones with no flag.
 surface of its own, while the confirming re-review runs on the small tier at `medium` effort. So
 with `--security on` or `auto`, after a fix, the fix's own diff, `git diff <base>..HEAD`, gets one
 more attack by `delivery:security-review` (phase *Security re-check*, label `recheck:<issue>`, the
-session model at `high` effort) when either trigger holds: a blocking security finding was sent to
+session model, or the one `--security-model` names, at `high` effort) when either trigger holds: a blocking security finding was sent to
 the fix, or the fix's own diff shows a security surface. The second is decided by the same
 classification as `--security auto`, on facts read by a haiku gate of its own on the fix's diff
 (phase *Security gate*, label `fixgate:<issue>`), never from the fix agent, whose prompt and

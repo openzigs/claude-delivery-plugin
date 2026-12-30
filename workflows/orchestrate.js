@@ -552,7 +552,7 @@ const REVIEW_EFFORT = HIGH
 // re-reviews and every non-small implementer keep the effort above.
 const implementEffort = (route) =>
   route.small
-    ? { effort: SMALL_EFFORT, why: `small tier (${route.why}), ${smallEffortFlag ? `--small-effort ${smallEffortFlag[1]}` : 'default high, no --small-effort'}` }
+    ? { effort: SMALL_EFFORT, why: `small tier (${route.why}), ${smallEffortFlag ? `--small-effort ${smallEffortFlag}` : 'default high, no --small-effort'}` }
     : { effort: IMPLEMENT_EFFORT, why: `not the small tier (${route.why}), always high` }
 const FIX_EFFORT = MEDIUM
 const rereviewEffort = (route) => (route.light ? HIGH : MEDIUM)
@@ -631,32 +631,45 @@ const IMPLEMENT_SCHEMA = {
 // audit filter...`, which reads as a real reference and is not one.
 const raw = (Array.isArray(args) ? args.join(' ') : args ? String(args) : '').trim()
 
+// The whole-run flags that take a value are read, and taken out of the target below, by these alone.
+// A `;` or `,` is a boundary on either side, as whitespace is: `412;--security on` and
+// `--security on; 500` are read. A flag seen only after whitespace would be left in the target,
+// and the whole line would run as a description without it.
+const VALUE_FLAGS = ['security-model', 'security', 'small-model', 'small-effort']
+// Every value given for a flag, in order, and whether any mention of it has none.
+const readFlag = (name) => {
+  const values = [...raw.matchAll(new RegExp(`(?:^|[\\s;,])--${name}(?:=|\\s+)([^\\s;,]+)`, 'g'))].map((m) => m[1])
+  const mentions = (raw.match(new RegExp(`(?:^|[\\s;,])--${name}(?=[\\s=;,]|$)`, 'g')) || []).length
+  return { values, missing: values.length < mentions }
+}
+const takeValueFlags = (text) => text.replace(new RegExp(`(^|[\\s;,])--(?:${VALUE_FLAGS.join('|')})(?:=|\\s+)[^\\s;,]+`, 'g'), '$1 ')
+
 // --small-model applies to the whole run, so it is taken out before batches are split. An
 // unknown or missing value stops the run here: a silent fallback would run the small tier on
 // a model the caller did not choose.
-const smallFlag = /(?:^|\s)--small-model(?:=|\s+)(\S+)/.exec(raw)
-if (/(?:^|\s)--small-model(?=[\s=]|$)/.test(raw)
-  && !(smallFlag && Object.prototype.hasOwnProperty.call(SMALL_MODELS, smallFlag[1]))) {
+const { values: [smallFlag], missing: smallMissing } = readFlag('small-model')
+const badSmall = smallFlag !== undefined && !Object.prototype.hasOwnProperty.call(SMALL_MODELS, smallFlag)
+if (badSmall || smallMissing) {
   throw new Error(
     `--small-model must be one of ${Object.keys(SMALL_MODELS).join(', ')} ` +
-      `(got ${smallFlag ? JSON.stringify(smallFlag[1]) : 'no value'}). Nothing was dispatched.`,
+      `(got ${badSmall ? JSON.stringify(smallFlag) : 'no value'}). Nothing was dispatched.`,
   )
 }
-const SMALL = smallFlag ? SMALL_MODELS[smallFlag[1]] : SONNET
-if (smallFlag) log(`Small tier (small implementations, light reviews, fixes, confirming re-reviews) runs on ${modelName(SMALL)} (--small-model ${smallFlag[1]}).`)
+const SMALL = smallFlag ? SMALL_MODELS[smallFlag] : SONNET
+if (smallFlag) log(`Small tier (small implementations, light reviews, fixes, confirming re-reviews) runs on ${modelName(SMALL)} (--small-model ${smallFlag}).`)
 // --small-effort is whole-run too, and fails the same way: an unknown value is an error, never
 // a silent high. Only the implementer of a small-tier batch follows it (implementEffort above).
 const SMALL_EFFORTS = { medium: MEDIUM, high: HIGH }
-const smallEffortFlag = /(?:^|\s)--small-effort(?:=|\s+)(\S+)/.exec(raw)
-if (/(?:^|\s)--small-effort(?=[\s=]|$)/.test(raw)
-  && !(smallEffortFlag && Object.prototype.hasOwnProperty.call(SMALL_EFFORTS, smallEffortFlag[1]))) {
+const { values: [smallEffortFlag], missing: smallEffortMissing } = readFlag('small-effort')
+const badSmallEffort = smallEffortFlag !== undefined && !Object.prototype.hasOwnProperty.call(SMALL_EFFORTS, smallEffortFlag)
+if (badSmallEffort || smallEffortMissing) {
   throw new Error(
     `--small-effort must be one of ${Object.keys(SMALL_EFFORTS).join(', ')} ` +
-      `(got ${smallEffortFlag ? JSON.stringify(smallEffortFlag[1]) : 'no value'}). Nothing was dispatched.`,
+      `(got ${badSmallEffort ? JSON.stringify(smallEffortFlag) : 'no value'}). Nothing was dispatched.`,
   )
 }
-const SMALL_EFFORT = smallEffortFlag ? SMALL_EFFORTS[smallEffortFlag[1]] : HIGH
-if (smallEffortFlag) log(`Small-tier implementers run at ${SMALL_EFFORT} effort (--small-effort ${smallEffortFlag[1]}, unmeasured); every other phase keeps its effort.`)
+const SMALL_EFFORT = smallEffortFlag ? SMALL_EFFORTS[smallEffortFlag] : HIGH
+if (smallEffortFlag) log(`Small-tier implementers run at ${SMALL_EFFORT} effort (--small-effort ${smallEffortFlag}, unmeasured); every other phase keeps its effort.`)
 // --batch-review (cheap mode, EXPERIMENTAL, off by default) reviews each batch of two or more
 // PRs in ONE review dispatch instead of one per PR. It trades the independence of a per-PR
 // review for cost, which is why it is opt-in: without it, every PR gets its own review. It is
@@ -677,10 +690,9 @@ if (BATCH_REVIEW) log('Cheap mode (--batch-review, EXPERIMENTAL): a batch of PRs
 // run, as --small-model does: a silent off would leave PRs unattacked that the caller meant to be.
 // Every --security is checked, not only the first: a repeat must name the same mode.
 const SECURITY_MODES = ['on', 'off', 'auto']
-const securityMentions = (raw.match(/(?:^|\s)--security(?=[\s=]|$)/g) || []).length
-const securityValues = [...raw.matchAll(/(?:^|\s)--security(?:=|\s+)(\S+)/g)].map((m) => m[1])
+const { values: securityValues, missing: securityMissing } = readFlag('security')
 const badSecurity = securityValues.find((v) => !SECURITY_MODES.includes(v))
-if (securityMentions && (badSecurity !== undefined || securityValues.length < securityMentions)) {
+if (badSecurity !== undefined || securityMissing) {
   throw new Error(
     `--security must be one of ${SECURITY_MODES.join(', ')} ` +
       `(got ${badSecurity !== undefined ? JSON.stringify(badSecurity) : 'no value'}). Nothing was dispatched.`,
@@ -705,13 +717,11 @@ if (SECURITY_GIVEN) {
 // the session model and the challenge on sonnet. The gates stay on haiku: they read facts and judge
 // nothing. The names are the ones the Agent tool's `model` takes (code.claude.com/docs/en/sub-agents,
 // "Choose a model"), plus inherit. Checked like --security: every mention, no silent fallback; and
-// with no pass to run it on it is an error, because the caller expects one. A value ends at `;` too,
-// so the flag can be the last word of a batch.
+// with no pass to run it on it is an error, because the caller expects one.
 const SECURITY_MODELS = { sonnet: SONNET, opus: 'opus', haiku: 'haiku', fable: 'fable', inherit: INHERIT }
-const securityModelMentions = (raw.match(/(?:^|\s)--security-model(?=[\s=;]|$)/g) || []).length
-const securityModelValues = [...raw.matchAll(/(?:^|\s)--security-model(?:=|\s+)([^\s;]+)/g)].map((m) => m[1])
+const { values: securityModelValues, missing: securityModelMissing } = readFlag('security-model')
 const badSecurityModel = securityModelValues.find((v) => !Object.prototype.hasOwnProperty.call(SECURITY_MODELS, v))
-if (badSecurityModel !== undefined || securityModelValues.length < securityModelMentions) {
+if (badSecurityModel !== undefined || securityModelMissing) {
   throw new Error(
     `--security-model must be one of ${Object.keys(SECURITY_MODELS).join(', ')} ` +
       `(got ${badSecurityModel !== undefined ? JSON.stringify(badSecurityModel) : 'no value'}). Nothing was dispatched.`,
@@ -757,7 +767,7 @@ if (/(?:^|\s)--epic(?=[\s=]|$)/.test(raw) && !epicFlag) {
 }
 const EPIC = epicFlag ? Number(epicFlag[1]) : null
 if (PR_MODE && EPIC != null) throw new Error('--pr and --epic cannot be combined: one names pull requests, the other issues. Nothing was dispatched.')
-const target = raw.replace(/(^|\s)--security-model(=|\s+)[^\s;]+/g, ' ').replace(/(^|\s)--(?:small-model|small-effort|security)(=|\s+)\S+/g, ' ').replace(/(^|\s)--batch-review(?=\s|$)/g, ' ')
+const target = takeValueFlags(raw).replace(/(^|\s)--batch-review(?=\s|$)/g, ' ')
   .replace(/(^|\s)--epic(=|\s+)#?\d+(?=\s|$)/g, ' ').replace(/(^|\s)--(?:pr|triage|per-issue|e2e)(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim()
 
 const parseSegment = (text) => {
@@ -779,12 +789,23 @@ const parseSegment = (text) => {
   return { hint, issues, description }
 }
 
-const segments = target.split(';').map((s) => s.trim()).filter(Boolean).map(parseSegment)
+// A segment left with nothing but commas (`412;--security on,--small-model haiku`) is no batch.
+const segments = target.split(';').map((s) => s.trim()).filter((s) => /[^\s,]/.test(s)).map(parseSegment)
+const allIssues = segments.length > 0 && segments.every((s) => s.issues)
+// The flags with no value, --epic, and the size hints are read next to whitespace only, because a
+// description may name them (`document --triage,--e2e`). Left over beside nothing but numbers, one
+// was meant as a flag, as in `412;--triage`: that stops the run instead of becoming a description.
+const OTHER_FLAG = /(^|[\s;,])(--(?:pr|epic|triage|per-issue|e2e|batch-review|small|points))(?=[\s=;,]|$)/g
+const leftOver = [...target.matchAll(OTHER_FLAG)]
+const besideNumbers = /^[\s;,#\d]*\d[\s;,#\d]*$/.test(target.replace(OTHER_FLAG, '$1 '))
+if (leftOver.length && (EPIC != null ? leftOver.some((m) => /[;,]/.test(m[1])) : !allIssues && besideNumbers)) {
+  throw new Error(`${leftOver.map((m) => m[2]).join(', ')} could not be read where it stands in "${raw}": put a space on both sides of it, and --small or --points N in the batch it belongs to. Nothing was dispatched.`)
+}
 let lanes
-if (PR_MODE && !(segments.length && segments.every((s) => s.issues))) {
+if (PR_MODE && !allIssues) {
   throw new Error('--pr takes pull request numbers only, as in --pr 88 89 (; separates concurrent batches). Nothing was dispatched.')
 }
-if (segments.length && segments.every((s) => s.issues)) {
+if (allIssues) {
   // An issue listed twice would get two implementers racing for one branch.
   const seen = new Set()
   lanes = segments

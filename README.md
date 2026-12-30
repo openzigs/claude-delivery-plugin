@@ -281,7 +281,7 @@ of the haiku gate read alone
   the narrowed review cost slightly more than the full one, and lost no recall.
 - **The security re-check** (with `--security on` or `auto`, after a fix): the fix's own diff,
   `git diff <base>..HEAD`, is attacked again by `delivery:security-review` (phase *Security
-  re-check*, label `recheck:<issue>`, the session model at `high` effort) when a blocking security
+  re-check*, label `recheck:<issue>`, the session model, or the one `--security-model` names, at `high` effort) when a blocking security
   finding was sent to the fix, or when the fix's own diff shows a security surface. That second
   trigger is read by a haiku gate of its own on the fix's diff (`fixgate:<issue>`), never from the
   fix agent, whose prompt and schema are unchanged. The base is the commit the review read, else
@@ -767,6 +767,12 @@ while running different code, and nobody can tell which copy produced a result.
   without one, or with an unknown or missing value, the run stops before anything is dispatched. The
   log, each PR's `models` and the cost-report name the model. A stronger model costs more. Without the
   flag nothing changes.
+- **A flag beside a `;` or `,` is no longer lost.** `412;--security on` was run as a description, with
+  no security pass. `--security`, `--security-model`, `--small-model` and `--small-effort` are now read
+  with a `;` or `,` directly before the flag or after its value. Any other flag that cannot be read
+  beside nothing but numbers, as in `412;--triage`, stops the run with a message. A description that
+  names one of the four next to a comma (`--security, and`) now stops the run too, as it already did
+  next to a space.
 
 ### What changed in 0.20.2
 
